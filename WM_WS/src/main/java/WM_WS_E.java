@@ -104,8 +104,13 @@ public class WM_WS_E {
     }
 
     private void iniciarRiego(String op, int segundos) {
-        if (riego || fuga || bloqueada || sinMonitor) {
-            System.out.println("Orden START ignorada (riego en curso, fuga, estación bloqueada o averiada)");
+        if (riego) {
+            System.out.println("Orden START ignorada: ya hay un riego en curso");
+            return;
+        }
+        if (fuga || bloqueada || sinMonitor) {
+            System.out.println("Orden START rechazada (fuga, estación bloqueada o averiada)");
+            publicar("ws-estado", id, id + "#FIN#0.0#0#" + op);
             return;
         }
         riego = true;
@@ -359,8 +364,7 @@ public class WM_WS_E {
                 out.println("CONECTAR");
                 String identificacion = in.readLine();
                 if (identificacion == null || !identificacion.startsWith("ID#")) {
-                    System.out.println("Monitor rechazó la conexión: " + identificacion);
-                    return;
+                    throw new IOException("Monitor rechazó la conexión: " + identificacion);
                 }
                 String[] campos = identificacion.split("#", 3);
                 engine.id = campos[1];

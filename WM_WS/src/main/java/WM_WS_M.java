@@ -17,7 +17,7 @@ public class WM_WS_M {
     private Socket socketCentral;
     private InputStream inCentral;
     private OutputStream outCentral;
-    private boolean enAveria;
+    private boolean enAveria = true;
     private boolean averiaAvisada;
 
     WM_WS_M(String id, String ubicacion, int puertoMonitor, String hostCentral, int puertoCentral) {
