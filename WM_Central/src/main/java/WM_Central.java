@@ -65,17 +65,19 @@ public class WM_Central {
     // Atiende a UN cliente (se ejecuta en su propio hilo)
     static void atender(Socket cliente) {
         String idEstacion = null;
+        String ip = cliente.getInetAddress().getHostAddress();
         try (cliente;
              InputStream in = new BufferedInputStream(cliente.getInputStream());
              OutputStream out = cliente.getOutputStream()) {
             
             cliente.setSoTimeout(5000);   // si pasan 5 s sin recibir nada, se corta
             
+            
             String linea;
             while ((linea = Trama.recibir(in, out)) != null) {
                 if (!linea.startsWith("PING#")) System.out.println("Recibido: " + linea);
             
-                String respuesta = procesar(linea);
+                String respuesta = procesar(linea,ip);
             
                 if (respuesta.equals("OK")
                         && (linea.startsWith("REGISTER#") || linea.startsWith("AUTH#"))) {
@@ -98,6 +100,7 @@ public class WM_Central {
                         enviarKafka("fo-respuestas", fo, fo + "#CAIDA#" + idEstacion);
                     }
                     est.estado = "DESCONECTADA";
+                    Auditoria.aviso("WS", idEstacion, ip, "ESTACION_CAIDA", "sin latidos o conexion cerrada");
                     est.caudal = 0; est.volumen = 0; est.operario = "-";
                 }
                 mostrarPanel();
@@ -165,22 +168,29 @@ public class WM_Central {
 
 
     // Aquí vivirá la lógica del protocolo
-    static String procesar(String mensaje) {
+    static String procesar(String mensaje,String ip) {
         String[] campos = mensaje.split("#");
         if (campos[0].equals("REGISTER") && campos.length == 3) {
             return registrar(campos[1], campos[2]) ? "OK" : "KO#error de base de datos";
         }
         if (campos[0].equals("AUTH") && campos.length == 2) {
             Estacion e = estaciones.get(campos[1]);
-            if (e == null) return "KO#estacion no registrada";
+            if (e == null) {
+                Auditoria.aviso("WS", campos[1], ip, "AUTH_FAIL", "estacion no registrada");
+                return "KO#estacion no registrada";
+            }
             e.estado = "DISPONIBLE";
+            Auditoria.info("WS", campos[1], ip, "AUTH_OK", "estacion autenticada");
             mostrarPanel();
             return "OK";
         }
 
         if (campos[0].equals("PING") && campos.length == 2) return "OK";
-        if (campos[0].equals("FAULT") && campos.length == 2) return fuga(campos[1]);
-        if (campos[0].equals("RECOVER") && campos.length == 2) return cambiarEstado(campos[1], "DISPONIBLE");
+        if (campos[0].equals("FAULT") && campos.length == 2) return fuga(campos[1], ip);
+        if (campos[0].equals("RECOVER") && campos.length == 2) {
+            Auditoria.info("WS", campos[1], ip, "RECUPERADA", "fuga resuelta");
+            return cambiarEstado(campos[1], "DISPONIBLE");
+        }
 
 
         return "KO#formato invalido";
@@ -291,6 +301,7 @@ public class WM_Central {
 
         if (!idFO.equals("CENTRAL") && !operarioExiste(idFO)) {
             evento("Operario desconocido: " + idFO);
+            Auditoria.aviso("FO", idFO, "-", "RIEGO_DENEGADO", "operario desconocido");
             enviarKafka("fo-respuestas", idFO, idFO + "#KO#operario desconocido");
             return;
         }
@@ -314,6 +325,9 @@ public class WM_Central {
                 registrarInicioRiego(e.id, idFO, duracion);
             }
         }
+
+        if (respuesta.contains("#KO#")) Auditoria.aviso("FO", idFO, "-", "RIEGO_DENEGADO", respuesta.split("#", 3)[2] + " (" + c[1] + ")"); 
+        else Auditoria.info("FO", idFO, "-", "RIEGO_INICIO", c[1] + " durante " + duracion + " s");
         evento("Respuesta al FO: " + respuesta);
         enviarKafka("fo-respuestas", idFO, respuesta);
         mostrarPanel();
@@ -340,6 +354,7 @@ public class WM_Central {
             e.caudal = 0; e.volumen = 0; e.operario = "-";
             registrarFinRiego(e.id, Double.parseDouble(c[2]), Integer.parseInt(c[3]));
             evento("Riego finalizado en " + e.id + ": " + c[2] + " L en " + c[3] + " s (" + c[4] + ")");
+            Auditoria.info("WS", e.id, "-", "RIEGO_FIN", c[2] + " L en " + c[3] + " s (" + c[4] + ")");
             enviarKafka("fo-respuestas", c[4], c[4] + "#FIN#" + e.id + "#" + c[2] + "#" + c[3]);
         } else {
             System.out.println("Ignorado: mensaje no reconocido");
@@ -349,9 +364,10 @@ public class WM_Central {
     }
 
 
-    static String fuga(String id) {
+    static String fuga(String id, String ip) {
         Estacion e = estaciones.get(id);
         if (e == null) return "KO#estacion no registrada";
+        Auditoria.aviso("WS", id, ip, "FUGA", e.estado.equals("REGANDO") ? "fuga durante un riego de " + e.operario : "fuga detectada");
         if (e.estado.equals("REGANDO")) {
             enviarKafka("ws-ordenes", id, id + "#STOP");
             enviarKafka("fo-respuestas", e.operario, e.operario + "#FUGA#" + id);
@@ -448,6 +464,7 @@ public class WM_Central {
         e.caudal = 0; e.volumen = 0; e.operario = "-";
         enviarKafka("ws-ordenes", e.id, e.id + "#BLOCK");
         evento(e.id + " puesta Fuera de servicio por CENTRAL");
+        Auditoria.aviso("PANEL", "-", "-", "BLOQUEO", e.id + " puesta fuera de servicio");
         mostrarPanel();
     }
 
@@ -456,6 +473,7 @@ public class WM_Central {
             e.estado = "DISPONIBLE";
             enviarKafka("ws-ordenes", e.id, e.id + "#ACTIVATE");
             evento(e.id + " activada por CENTRAL");
+            Auditoria.info("PANEL", "-", "-", "ACTIVACION", e.id + " activada"); 
             mostrarPanel();
         } else {
             evento(e.id + ": no se puede activar (estado " + e.estado + ")");
