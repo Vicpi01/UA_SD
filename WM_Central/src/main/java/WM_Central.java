@@ -494,6 +494,8 @@ public class WM_Central {
             String r = ordenar(q.getOrDefault("accion", ""), q.getOrDefault("ws", ""), q.getOrDefault("segundos", ""));
             responder(ex, r.equals("OK") ? 200 : 400, "text/plain; charset=utf-8", r.getBytes(StandardCharsets.UTF_8));
         });
+
+        rutasApi(http); 
         http.setExecutor(Executors.newCachedThreadPool());
         http.start();
         System.out.println("Panel web en el puerto " + puerto);
@@ -503,6 +505,7 @@ public class WM_Central {
         ex.getResponseHeaders().set("Content-Type", tipo);
         ex.getResponseHeaders().set("Cache-Control", "no-store");
         ex.sendResponseHeaders(codigo, cuerpo.length);
+        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*"); 
         try (OutputStream os = ex.getResponseBody()) { os.write(cuerpo); }
     }
     
@@ -556,7 +559,7 @@ public class WM_Central {
 
     static void registrarInicioRiego(String ws, String operario, int prevista) {
         String sql = "INSERT INTO riegos (estacion, operario, inicio, duracion_prevista, estado) "
-                   + "VALUES (?, ?, datetime('now'), ?, 'EN_CURSO')";
+                   + "VALUES (?, ?, datetime('now','localtime'), ?, 'EN_CURSO')";
         try (Connection c = DriverManager.getConnection(DB_URL); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, ws); ps.setString(2, operario); ps.setInt(3, prevista);
             ps.executeUpdate();
@@ -564,7 +567,7 @@ public class WM_Central {
     }
 
     static void registrarFinRiego(String ws, double volumen, int duracion) {
-        String sql = "UPDATE riegos SET fin = datetime('now'), volumen = ?, duracion = ?, estado = 'FINALIZADO' "
+        String sql = "UPDATE riegos SET fin = datetime('now','localtime'), volumen = ?, duracion = ?, estado = 'FINALIZADO' "
                    + "WHERE id = (SELECT id FROM riegos WHERE estacion = ? AND estado = 'EN_CURSO' ORDER BY id DESC LIMIT 1)";
         try (Connection c = DriverManager.getConnection(DB_URL); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setDouble(1, volumen); ps.setInt(2, duracion); ps.setString(3, ws);
@@ -580,6 +583,107 @@ public class WM_Central {
         }
         return sb.toString();
     }
+
+
+
+
+
+
+ static final String JSON = "application/json; charset=utf-8";
+
+    static String s(String v) { return v == null ? "null" : "\"" + esc(v) + "\""; }
+    static String n1(double v) { return String.format(Locale.US, "%.1f", v); }
+
+    static String jsonEstacion(Estacion e) {
+        return "{\"id\":" + s(e.id) + ",\"ubicacion\":" + s(e.ubicacion) + ",\"estado\":" + s(e.estado)
+             + ",\"caudal\":" + n1(e.caudal) + ",\"volumen\":" + n1(e.volumen)
+             + ",\"operario\":" + s(e.operario) + "}";
+    }
+
+    static String jsonEstaciones() {
+        StringBuilder sb = new StringBuilder("[");
+        boolean primero = true;
+        for (Estacion e : new TreeMap<>(estaciones).values()) {
+            if (!primero) sb.append(',');
+            primero = false;
+            sb.append(jsonEstacion(e));
+        }
+        return sb.append("]").toString();
+    }
+
+    static String jsonOperarios() {
+        StringBuilder sb = new StringBuilder("[");
+        try (Connection c = DriverManager.getConnection(DB_URL);
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id FROM operarios ORDER BY id")) {
+            boolean primero = true;
+            while (rs.next()) {
+                String id = rs.getString("id");
+                String estacion = "-";
+                for (Estacion e : estaciones.values())
+                    if (e.estado.equals("REGANDO") && id.equals(e.operario)) estacion = e.id;
+                if (!primero) sb.append(',');
+                primero = false;
+                sb.append("{\"id\":").append(s(id))
+                  .append(",\"estado\":").append(s(estacion.equals("-") ? "LIBRE" : "REGANDO"))
+                  .append(",\"estacion\":").append(s(estacion)).append("}");
+            }
+        } catch (SQLException ex) { System.out.println("Error BD: " + ex.getMessage()); }
+        return sb.append("]").toString();
+    }
+
+    static String jsonRiegos(String estado) {
+        String sql = "SELECT id, estacion, operario, inicio, fin, duracion_prevista, duracion, volumen, estado FROM riegos"
+                   + (estado.isEmpty() ? "" : " WHERE estado = ?") + " ORDER BY id DESC LIMIT 50";
+        StringBuilder sb = new StringBuilder("[");
+        try (Connection c = DriverManager.getConnection(DB_URL); PreparedStatement ps = c.prepareStatement(sql)) {
+            if (!estado.isEmpty()) ps.setString(1, estado);
+            try (ResultSet rs = ps.executeQuery()) {
+                boolean primero = true;
+                while (rs.next()) {
+                    if (!primero) sb.append(',');
+                    primero = false;
+                    sb.append("{\"id\":").append(rs.getInt("id"))
+                      .append(",\"estacion\":").append(s(rs.getString("estacion")))
+                      .append(",\"operario\":").append(s(rs.getString("operario")))
+                      .append(",\"inicio\":").append(s(rs.getString("inicio")))
+                      .append(",\"fin\":").append(s(rs.getString("fin")))
+                      .append(",\"duracion_prevista\":").append(rs.getInt("duracion_prevista"))
+                      .append(",\"duracion\":").append(rs.getInt("duracion"))
+                      .append(",\"volumen\":").append(n1(rs.getDouble("volumen")))
+                      .append(",\"estado\":").append(s(rs.getString("estado"))).append("}");
+                }
+            }
+        } catch (SQLException ex) { System.out.println("Error BD: " + ex.getMessage()); }
+        return sb.append("]").toString();
+    }
+
+    static void rutasApi(HttpServer http) {
+        http.createContext("/api/estaciones", ex -> {
+            if (!ex.getRequestMethod().equals("GET")) { responder(ex, 405, "text/plain", "GET".getBytes()); return; }
+            String resto = ex.getRequestURI().getPath().substring("/api/estaciones".length());   // "" o "/WS-01"
+            if (resto.isEmpty() || resto.equals("/")) {
+                responder(ex, 200, JSON, jsonEstaciones().getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            Estacion e = estaciones.get(resto.substring(1));
+            if (e == null) responder(ex, 404, JSON, "{\"error\":\"estacion inexistente\"}".getBytes(StandardCharsets.UTF_8));
+            else responder(ex, 200, JSON, jsonEstacion(e).getBytes(StandardCharsets.UTF_8));
+        });
+        http.createContext("/api/operarios", ex ->
+                responder(ex, 200, JSON, jsonOperarios().getBytes(StandardCharsets.UTF_8)));
+        http.createContext("/api/riegos", ex -> {
+            Map<String, String> q = consulta(ex.getRequestURI().getRawQuery());
+            responder(ex, 200, JSON, jsonRiegos(q.getOrDefault("estado", "")).getBytes(StandardCharsets.UTF_8));
+        });
+        http.createContext("/api/eventos", ex -> {
+            Map<String, String> q = consulta(ex.getRequestURI().getRawQuery());
+            int limite = 50;
+            try { limite = Integer.parseInt(q.getOrDefault("limite", "50")); } catch (NumberFormatException ignored) { }
+            responder(ex, 200, JSON, Auditoria.ultimosJson(limite).getBytes(StandardCharsets.UTF_8));
+        });
+    }
+
 
 
     }

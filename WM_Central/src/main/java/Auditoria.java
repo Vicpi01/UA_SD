@@ -86,4 +86,17 @@ public class Auditoria {
         if (u.size() != 3 || f.size() < 3 || !u.get(0).contains("ERROR")) { System.out.println("FALLO"); System.exit(1); }
         System.out.println("OK");
     }
+
+    static {
+    try {
+        if (Files.exists(FICHERO)) {
+            List<String> lineas = Files.readAllLines(FICHERO, StandardCharsets.UTF_8);
+            for (int i = Math.max(0, lineas.size() - MAX_EN_MEMORIA); i < lineas.size(); i++)
+                if (!lineas.get(i).isBlank()) recientes.addFirst(lineas.get(i));
+        }
+    } catch (IOException e) {
+        System.out.println("No se pudo leer la auditoría anterior: " + e.getMessage());
+    }
+}
+
 }
