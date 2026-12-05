@@ -5,3 +5,4 @@ hs_err_pid*.log
 *.db
 replay_pid*.log
 auditoria.log
+secretos.properties

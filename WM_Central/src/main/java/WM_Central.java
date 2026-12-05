@@ -66,6 +66,7 @@ public class WM_Central {
     static void atender(Socket cliente) {
         String idEstacion = null;
         String ip = cliente.getInetAddress().getHostAddress();
+        Autenticacion.Sesion sesion = new Autenticacion.Sesion();
         try (cliente;
              InputStream in = new BufferedInputStream(cliente.getInputStream());
              OutputStream out = cliente.getOutputStream()) {
@@ -77,13 +78,21 @@ public class WM_Central {
             while ((linea = Trama.recibir(in, out)) != null) {
                 if (!linea.startsWith("PING#")) System.out.println("Recibido: " + linea);
             
-                String respuesta = procesar(linea,ip);
+                String respuesta = Autenticacion.manejar(sesion, linea, ip);
+                if (respuesta == null) respuesta = procesar(linea, ip);
+
+                if (sesion.autenticada && idEstacion == null) {
+                    idEstacion = sesion.id;
+                    Estacion e = estaciones.get(idEstacion);
+                    if (e != null) { e.estado = "DISPONIBLE"; mostrarPanel(); }
+                }
             
                 if (respuesta.equals("OK")
                         && (linea.startsWith("REGISTER#") || linea.startsWith("AUTH#"))) {
                     idEstacion = linea.split("#")[1];
                 }
                 Trama.enviar(in, out, respuesta);
+                if (sesion.cerrar) break;
             }
         } catch (SocketTimeoutException e) {
             System.out.println("Sin latidos de " + idEstacion + ": se marca como desconectada");
