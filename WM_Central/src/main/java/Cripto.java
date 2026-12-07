@@ -1,8 +1,6 @@
 import java.nio.charset.StandardCharsets;
-import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.util.Arrays;
 import java.util.Base64;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
@@ -10,116 +8,93 @@ import javax.crypto.spec.GCMParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
 /*
-Utilidades de seguridad compartidas por CENTRAL, el Monitor y el Engine.
-- AES-256-GCM para cifrar cada mensaje: cifra y, además, detecta si alguien lo ha modificado.
-- HMAC-SHA256 para la prueba de identidad (el secreto nunca viaja por el socket).
-Formato de un mensaje cifrado: Base64( nonce de 12 bytes + texto cifrado + etiqueta de 16 bytes ).
+Funciones criptográficas de WaterManagement. Es la misma clase en CENTRAL y en las WS.
+- AES-256-GCM para cifrar mensajes (confidencialidad + integridad).
+- HMAC-SHA256 para demostrar que se conoce el secreto sin enviarlo nunca.
 */
 public class Cripto {
-    private static final SecureRandom AZAR = new SecureRandom();
-    private static final int NONCE_BYTES = 12;      // tamaño recomendado para GCM
-    private static final int ETIQUETA_BITS = 128;   // etiqueta de autenticación de 16 bytes
-    private static final Base64.Encoder B64 = Base64.getEncoder();
-    private static final Base64.Decoder DEB64 = Base64.getDecoder();
+    private static final SecureRandom RND = new SecureRandom();
+    private static final int NONCE = 12;      // bytes del nonce de GCM
+    private static final int TAG_BITS = 128;  // tamaño de la etiqueta de autenticación
 
-    // Bytes aleatorios seguros (claves, secretos, desafíos).
-    static byte[] aleatorios(int n) {
-        byte[] b = new byte[n];
-        AZAR.nextBytes(b);
-        return b;
-    }
+    // ---- utilidades ----
+    static byte[] aleatorios(int n) { byte[] b = new byte[n]; RND.nextBytes(b); return b; }
+    static String aleatoriosB64(int n) { return aB64(aleatorios(n)); }
+    static String aB64(byte[] b) { return Base64.getEncoder().encodeToString(b); }
+    static byte[] deB64(String s) { return Base64.getDecoder().decode(s); }
 
-    static String aleatoriosB64(int n) {
-        return B64.encodeToString(aleatorios(n));
-    }
-
-    // Cifra con AES-GCM. El nonce es nuevo en cada mensaje: repetirlo con la misma clave rompería la seguridad.
-    // 'aad' son datos asociados (por ejemplo el id de la estación): no se cifran, pero se autentican.
-    static String cifrar(byte[] clave, String texto, String aad) throws GeneralSecurityException {
-        byte[] nonce = aleatorios(NONCE_BYTES);
-        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(clave, "AES"), new GCMParameterSpec(ETIQUETA_BITS, nonce));
-        c.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
-        byte[] cifrado = c.doFinal(texto.getBytes(StandardCharsets.UTF_8));
-        byte[] salida = new byte[nonce.length + cifrado.length];
-        System.arraycopy(nonce, 0, salida, 0, nonce.length);
-        System.arraycopy(cifrado, 0, salida, nonce.length, cifrado.length);
-        return B64.encodeToString(salida);
-    }
-
-    // Descifra y comprueba la etiqueta. Lanza GeneralSecurityException si la clave o el aad no
-    // coinciden, o si el mensaje fue alterado.
-    static String descifrar(byte[] clave, String base64, String aad) throws GeneralSecurityException {
-        byte[] datos;
-        try {
-            datos = DEB64.decode(base64);
-        } catch (IllegalArgumentException e) {
-            throw new GeneralSecurityException("Mensaje cifrado mal formado");
-        }
-        if (datos.length < NONCE_BYTES + ETIQUETA_BITS / 8) throw new GeneralSecurityException("Mensaje cifrado demasiado corto");
-        byte[] nonce = Arrays.copyOfRange(datos, 0, NONCE_BYTES);
-        byte[] cifrado = Arrays.copyOfRange(datos, NONCE_BYTES, datos.length);
-        Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
-        c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(clave, "AES"), new GCMParameterSpec(ETIQUETA_BITS, nonce));
-        c.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
-        return new String(c.doFinal(cifrado), StandardCharsets.UTF_8);
-    }
-
-    // Prueba de identidad: HMAC-SHA256(secreto, desafío) en Base64.
-    static String hmac(String secretoB64, String desafioB64) throws GeneralSecurityException {
-        Mac mac = Mac.getInstance("HmacSHA256");
-        mac.init(new SecretKeySpec(DEB64.decode(secretoB64), "HmacSHA256"));
-        return B64.encodeToString(mac.doFinal(DEB64.decode(desafioB64)));
-    }
-
-    // Comparación en tiempo constante, para no dar pistas por el tiempo que tarda.
+    // Comparación en tiempo constante (no revela en qué posición falla)
     static boolean iguales(String a, String b) {
         return MessageDigest.isEqual(a.getBytes(StandardCharsets.UTF_8), b.getBytes(StandardCharsets.UTF_8));
     }
 
-    // Clave que protege la clave de sesión al enviarla: SHA-256(secreto + desafío).
-    static byte[] claveEnvoltorio(String secretoB64, String desafioB64) throws GeneralSecurityException {
-        MessageDigest sha = MessageDigest.getInstance("SHA-256");
-        sha.update(DEB64.decode(secretoB64));
-        sha.update(DEB64.decode(desafioB64));
-        return sha.digest();
+    // ---- AES-GCM ----
+    // Devuelve Base64( nonce(12) + texto cifrado + etiqueta(16) ). El nonce es nuevo en cada mensaje.
+    // 'aad' son datos asociados (por ejemplo el id de la estación): no van cifrados pero sí autenticados.
+    static String cifrar(byte[] clave, String texto, String aad) {
+        try {
+            byte[] nonce = aleatorios(NONCE);
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(clave, "AES"), new GCMParameterSpec(TAG_BITS, nonce));
+            c.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
+            byte[] ct = c.doFinal(texto.getBytes(StandardCharsets.UTF_8));
+            byte[] todo = new byte[NONCE + ct.length];
+            System.arraycopy(nonce, 0, todo, 0, NONCE);
+            System.arraycopy(ct, 0, todo, NONCE, ct.length);
+            return aB64(todo);
+        } catch (Exception e) {
+            throw new IllegalStateException("No se pudo cifrar: " + e.getMessage(), e);
+        }
     }
 
-    static byte[] deB64(String s) { return DEB64.decode(s); }
-    static String aB64(byte[] b) { return B64.encodeToString(b); }
-
-    // Pruebas rápidas: java Cripto
-    public static void main(String[] args) throws Exception {
-        byte[] clave = aleatorios(32);
-        String msg = "WS-01#RIEGO#13#4.2#FO-01";
-
-        String c1 = cifrar(clave, msg, "WS-01");
-        String c2 = cifrar(clave, msg, "WS-01");
-        check("ida y vuelta", descifrar(clave, c1, "WS-01").equals(msg));
-        check("mismo texto, cifrado distinto (nonce aleatorio)", !c1.equals(c2));
-
-        check("clave equivocada falla", falla(() -> descifrar(aleatorios(32), c1, "WS-01")));
-        check("aad distinto falla", falla(() -> descifrar(clave, c1, "WS-02")));
-        byte[] raw = deB64(c1);
-        raw[raw.length - 1] ^= 1;                                  // alteramos un bit
-        check("mensaje alterado falla", falla(() -> descifrar(clave, aB64(raw), "WS-01")));
-        check("basura falla", falla(() -> descifrar(clave, "no-es-base64!", "WS-01")));
-
-        // Flujo de autenticación: desafío, prueba y entrega de la clave de sesión
-        String secreto = aleatoriosB64(32), desafio = aleatoriosB64(16);
-        String prueba = hmac(secreto, desafio);
-        check("HMAC correcto", iguales(prueba, hmac(secreto, desafio)));
-        check("HMAC con otro secreto es distinto", !iguales(prueba, hmac(aleatoriosB64(32), desafio)));
-        String envuelta = cifrar(claveEnvoltorio(secreto, desafio), aB64(clave), "WS-01");
-        byte[] recibida = deB64(descifrar(claveEnvoltorio(secreto, desafio), envuelta, "WS-01"));
-        check("la clave de sesión llega intacta", Arrays.equals(clave, recibida));
-        System.out.println("Ejemplo de mensaje cifrado: " + c1);
+    // Lanza SecurityException si el mensaje fue alterado, la clave no es la correcta o el aad no coincide.
+    static String descifrar(byte[] clave, String base64, String aad) {
+        try {
+            byte[] todo = deB64(base64);
+            if (todo.length < NONCE + TAG_BITS / 8) throw new SecurityException("mensaje demasiado corto");
+            Cipher c = Cipher.getInstance("AES/GCM/NoPadding");
+            c.init(Cipher.DECRYPT_MODE, new SecretKeySpec(clave, "AES"), new GCMParameterSpec(TAG_BITS, todo, 0, NONCE));
+            c.updateAAD(aad.getBytes(StandardCharsets.UTF_8));
+            return new String(c.doFinal(todo, NONCE, todo.length - NONCE), StandardCharsets.UTF_8);
+        } catch (SecurityException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new SecurityException("mensaje alterado o clave incorrecta");
+        }
     }
 
-    interface Accion { void run() throws Exception; }
-    static boolean falla(Accion a) { try { a.run(); return false; } catch (Exception e) { return true; } }
-    static void check(String nombre, boolean ok) {
-        System.out.println((ok ? "OK    " : "FALLO ") + nombre);
-        if (!ok) System.exit(1);
+
+    // Prueba de que se conoce el secreto: HMAC-SHA256(secreto, desafío). El secreto no viaja.
+    static String hmac(String secretoB64, String desafioB64) {
+        try {
+            Mac m = Mac.getInstance("HmacSHA256");
+            m.init(new SecretKeySpec(deB64(secretoB64), "HmacSHA256"));
+            return aB64(m.doFinal(desafioB64.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException("No se pudo calcular el HMAC: " + e.getMessage(), e);
+        }
+    }
+
+    // Clave de un solo uso (SHA-256 de secreto + desafío) para enviar la clave de sesión cifrada.
+    static byte[] claveEnvoltorio(String secretoB64, String desafioB64) {
+        try {
+            MessageDigest sha = MessageDigest.getInstance("SHA-256");
+            sha.update(deB64(secretoB64));
+            sha.update(desafioB64.getBytes(StandardCharsets.UTF_8));
+            return sha.digest();
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    // Prueba rápida:  java Cripto.java        |   java Cripto.java secreto  (genera un secreto nuevo)
+    public static void main(String[] args) {
+        if (args.length > 0 && args[0].equals("secreto")) { System.out.println(aleatoriosB64(32)); return; }
+        byte[] k = aleatorios(32);
+        String c = cifrar(k, "WS-01#START#FO-01#30", "WS-01");
+        System.out.println("cifrado : " + c);
+        System.out.println("descifra: " + descifrar(k, c, "WS-01"));
+        try { descifrar(k, c, "WS-02"); System.out.println("FALLO: aceptó otro id"); }
+        catch (SecurityException e) { System.out.println("otro id  : rechazado (" + e.getMessage() + ")"); }
     }
 }

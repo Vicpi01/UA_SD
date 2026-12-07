@@ -65,23 +65,34 @@ public class WM_Central {
     // Atiende a UN cliente (se ejecuta en su propio hilo)
     static void atender(Socket cliente) {
         String idEstacion = null;
+        String ip = cliente.getInetAddress().getHostAddress();
+        Autenticacion.Sesion sesion = new Autenticacion.Sesion();
         try (cliente;
              InputStream in = new BufferedInputStream(cliente.getInputStream());
              OutputStream out = cliente.getOutputStream()) {
             
             cliente.setSoTimeout(5000);   // si pasan 5 s sin recibir nada, se corta
             
+            
             String linea;
             while ((linea = Trama.recibir(in, out)) != null) {
                 if (!linea.startsWith("PING#")) System.out.println("Recibido: " + linea);
             
-                String respuesta = procesar(linea);
+                String respuesta = Autenticacion.manejar(sesion, linea, ip);
+                if (respuesta == null) respuesta = procesar(linea, ip);
+
+                if (sesion.autenticada && idEstacion == null) {
+                    idEstacion = sesion.id;
+                    Estacion e = estaciones.get(idEstacion);
+                    if (e != null) { e.estado = "DISPONIBLE"; mostrarPanel(); }
+                }
             
                 if (respuesta.equals("OK")
                         && (linea.startsWith("REGISTER#") || linea.startsWith("AUTH#"))) {
                     idEstacion = linea.split("#")[1];
                 }
                 Trama.enviar(in, out, respuesta);
+                if (sesion.cerrar) break;
             }
         } catch (SocketTimeoutException e) {
             System.out.println("Sin latidos de " + idEstacion + ": se marca como desconectada");
@@ -98,6 +109,7 @@ public class WM_Central {
                         enviarKafka("fo-respuestas", fo, fo + "#CAIDA#" + idEstacion);
                     }
                     est.estado = "DESCONECTADA";
+                    Auditoria.aviso("WS", idEstacion, ip, "ESTACION_CAIDA", "sin latidos o conexion cerrada");
                     est.caudal = 0; est.volumen = 0; est.operario = "-";
                 }
                 mostrarPanel();
@@ -165,22 +177,29 @@ public class WM_Central {
 
 
     // Aquí vivirá la lógica del protocolo
-    static String procesar(String mensaje) {
+    static String procesar(String mensaje,String ip) {
         String[] campos = mensaje.split("#");
         if (campos[0].equals("REGISTER") && campos.length == 3) {
             return registrar(campos[1], campos[2]) ? "OK" : "KO#error de base de datos";
         }
         if (campos[0].equals("AUTH") && campos.length == 2) {
             Estacion e = estaciones.get(campos[1]);
-            if (e == null) return "KO#estacion no registrada";
+            if (e == null) {
+                Auditoria.aviso("WS", campos[1], ip, "AUTH_FAIL", "estacion no registrada");
+                return "KO#estacion no registrada";
+            }
             e.estado = "DISPONIBLE";
+            Auditoria.info("WS", campos[1], ip, "AUTH_OK", "estacion autenticada");
             mostrarPanel();
             return "OK";
         }
 
         if (campos[0].equals("PING") && campos.length == 2) return "OK";
-        if (campos[0].equals("FAULT") && campos.length == 2) return fuga(campos[1]);
-        if (campos[0].equals("RECOVER") && campos.length == 2) return cambiarEstado(campos[1], "DISPONIBLE");
+        if (campos[0].equals("FAULT") && campos.length == 2) return fuga(campos[1], ip);
+        if (campos[0].equals("RECOVER") && campos.length == 2) {
+            Auditoria.info("WS", campos[1], ip, "RECUPERADA", "fuga resuelta");
+            return cambiarEstado(campos[1], "DISPONIBLE");
+        }
 
 
         return "KO#formato invalido";
@@ -193,6 +212,9 @@ public class WM_Central {
         volatile String estado = "DESCONECTADA";
         volatile double caudal = 0, volumen = 0;
         volatile String operario = "-";
+        volatile boolean alerta = false, bloqueoPorClima = false, lluvia = false;
+        volatile String alertaMotivo = "-", ciudad = "-";
+        volatile double temp = Double.NaN;
         Estacion(String id, String ubicacion) { this.id = id; this.ubicacion = ubicacion; }
     }
 
@@ -291,6 +313,7 @@ public class WM_Central {
 
         if (!idFO.equals("CENTRAL") && !operarioExiste(idFO)) {
             evento("Operario desconocido: " + idFO);
+            Auditoria.aviso("FO", idFO, "-", "RIEGO_DENEGADO", "operario desconocido");
             enviarKafka("fo-respuestas", idFO, idFO + "#KO#operario desconocido");
             return;
         }
@@ -314,6 +337,9 @@ public class WM_Central {
                 registrarInicioRiego(e.id, idFO, duracion);
             }
         }
+
+        if (respuesta.contains("#KO#")) Auditoria.aviso("FO", idFO, "-", "RIEGO_DENEGADO", respuesta.split("#", 3)[2] + " (" + c[1] + ")"); 
+        else Auditoria.info("FO", idFO, "-", "RIEGO_INICIO", c[1] + " durante " + duracion + " s");
         evento("Respuesta al FO: " + respuesta);
         enviarKafka("fo-respuestas", idFO, respuesta);
         mostrarPanel();
@@ -340,6 +366,8 @@ public class WM_Central {
             e.caudal = 0; e.volumen = 0; e.operario = "-";
             registrarFinRiego(e.id, Double.parseDouble(c[2]), Integer.parseInt(c[3]));
             evento("Riego finalizado en " + e.id + ": " + c[2] + " L en " + c[3] + " s (" + c[4] + ")");
+            Auditoria.info("WS", e.id, "-", "RIEGO_FIN", c[2] + " L en " + c[3] + " s (" + c[4] + ")");
+            if (e.alerta && e.estado.equals("DISPONIBLE")) bloquearPorClima(e);
             enviarKafka("fo-respuestas", c[4], c[4] + "#FIN#" + e.id + "#" + c[2] + "#" + c[3]);
         } else {
             System.out.println("Ignorado: mensaje no reconocido");
@@ -349,9 +377,10 @@ public class WM_Central {
     }
 
 
-    static String fuga(String id) {
+    static String fuga(String id, String ip) {
         Estacion e = estaciones.get(id);
         if (e == null) return "KO#estacion no registrada";
+        Auditoria.aviso("WS", id, ip, "FUGA", e.estado.equals("REGANDO") ? "fuga durante un riego de " + e.operario : "fuga detectada");
         if (e.estado.equals("REGANDO")) {
             enviarKafka("ws-ordenes", id, id + "#STOP");
             enviarKafka("fo-respuestas", e.operario, e.operario + "#FUGA#" + id);
@@ -448,6 +477,7 @@ public class WM_Central {
         e.caudal = 0; e.volumen = 0; e.operario = "-";
         enviarKafka("ws-ordenes", e.id, e.id + "#BLOCK");
         evento(e.id + " puesta Fuera de servicio por CENTRAL");
+        Auditoria.aviso("PANEL", "-", "-", "BLOQUEO", e.id + " puesta fuera de servicio");
         mostrarPanel();
     }
 
@@ -456,6 +486,7 @@ public class WM_Central {
             e.estado = "DISPONIBLE";
             enviarKafka("ws-ordenes", e.id, e.id + "#ACTIVATE");
             evento(e.id + " activada por CENTRAL");
+            Auditoria.info("PANEL", "-", "-", "ACTIVACION", e.id + " activada"); 
             mostrarPanel();
         } else {
             evento(e.id + ": no se puede activar (estado " + e.estado + ")");
@@ -476,6 +507,8 @@ public class WM_Central {
             String r = ordenar(q.getOrDefault("accion", ""), q.getOrDefault("ws", ""), q.getOrDefault("segundos", ""));
             responder(ex, r.equals("OK") ? 200 : 400, "text/plain; charset=utf-8", r.getBytes(StandardCharsets.UTF_8));
         });
+
+        rutasApi(http); 
         http.setExecutor(Executors.newCachedThreadPool());
         http.start();
         System.out.println("Panel web en el puerto " + puerto);
@@ -485,6 +518,7 @@ public class WM_Central {
         ex.getResponseHeaders().set("Content-Type", tipo);
         ex.getResponseHeaders().set("Cache-Control", "no-store");
         ex.sendResponseHeaders(codigo, cuerpo.length);
+        ex.getResponseHeaders().set("Access-Control-Allow-Origin", "*"); 
         try (OutputStream os = ex.getResponseBody()) { os.write(cuerpo); }
     }
     
@@ -538,7 +572,7 @@ public class WM_Central {
 
     static void registrarInicioRiego(String ws, String operario, int prevista) {
         String sql = "INSERT INTO riegos (estacion, operario, inicio, duracion_prevista, estado) "
-                   + "VALUES (?, ?, datetime('now'), ?, 'EN_CURSO')";
+                   + "VALUES (?, ?, datetime('now','localtime'), ?, 'EN_CURSO')";
         try (Connection c = DriverManager.getConnection(DB_URL); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setString(1, ws); ps.setString(2, operario); ps.setInt(3, prevista);
             ps.executeUpdate();
@@ -546,7 +580,7 @@ public class WM_Central {
     }
 
     static void registrarFinRiego(String ws, double volumen, int duracion) {
-        String sql = "UPDATE riegos SET fin = datetime('now'), volumen = ?, duracion = ?, estado = 'FINALIZADO' "
+        String sql = "UPDATE riegos SET fin = datetime('now','localtime'), volumen = ?, duracion = ?, estado = 'FINALIZADO' "
                    + "WHERE id = (SELECT id FROM riegos WHERE estacion = ? AND estado = 'EN_CURSO' ORDER BY id DESC LIMIT 1)";
         try (Connection c = DriverManager.getConnection(DB_URL); PreparedStatement ps = c.prepareStatement(sql)) {
             ps.setDouble(1, volumen); ps.setInt(2, duracion); ps.setString(3, ws);
@@ -563,5 +597,216 @@ public class WM_Central {
         return sb.toString();
     }
 
+
+ static final String JSON = "application/json; charset=utf-8";
+
+    static String s(String v) { return v == null ? "null" : "\"" + esc(v) + "\""; }
+    static String n1(double v) { return String.format(Locale.US, "%.1f", v); }
+
+    static String jsonEstaciones() {
+        StringBuilder sb = new StringBuilder("[");
+        boolean primero = true;
+        for (Estacion e : new TreeMap<>(estaciones).values()) {
+            if (!primero) sb.append(',');
+            primero = false;
+            sb.append(jsonEstacion(e));
+        }
+        return sb.append("]").toString();
+    }
+
+    static String jsonOperarios() {
+        StringBuilder sb = new StringBuilder("[");
+        try (Connection c = DriverManager.getConnection(DB_URL);
+             Statement st = c.createStatement();
+             ResultSet rs = st.executeQuery("SELECT id FROM operarios ORDER BY id")) {
+            boolean primero = true;
+            while (rs.next()) {
+                String id = rs.getString("id");
+                String estacion = "-";
+                for (Estacion e : estaciones.values())
+                    if (e.estado.equals("REGANDO") && id.equals(e.operario)) estacion = e.id;
+                if (!primero) sb.append(',');
+                primero = false;
+                sb.append("{\"id\":").append(s(id))
+                  .append(",\"estado\":").append(s(estacion.equals("-") ? "LIBRE" : "REGANDO"))
+                  .append(",\"estacion\":").append(s(estacion)).append("}");
+            }
+        } catch (SQLException ex) { System.out.println("Error BD: " + ex.getMessage()); }
+        return sb.append("]").toString();
+    }
+
+    static String jsonRiegos(String estado) {
+        String sql = "SELECT id, estacion, operario, inicio, fin, duracion_prevista, duracion, volumen, estado FROM riegos"
+                   + (estado.isEmpty() ? "" : " WHERE estado = ?") + " ORDER BY id DESC LIMIT 50";
+        StringBuilder sb = new StringBuilder("[");
+        try (Connection c = DriverManager.getConnection(DB_URL); PreparedStatement ps = c.prepareStatement(sql)) {
+            if (!estado.isEmpty()) ps.setString(1, estado);
+            try (ResultSet rs = ps.executeQuery()) {
+                boolean primero = true;
+                while (rs.next()) {
+                    if (!primero) sb.append(',');
+                    primero = false;
+                    sb.append("{\"id\":").append(rs.getInt("id"))
+                      .append(",\"estacion\":").append(s(rs.getString("estacion")))
+                      .append(",\"operario\":").append(s(rs.getString("operario")))
+                      .append(",\"inicio\":").append(s(rs.getString("inicio")))
+                      .append(",\"fin\":").append(s(rs.getString("fin")))
+                      .append(",\"duracion_prevista\":").append(rs.getInt("duracion_prevista"))
+                      .append(",\"duracion\":").append(rs.getInt("duracion"))
+                      .append(",\"volumen\":").append(n1(rs.getDouble("volumen")))
+                      .append(",\"estado\":").append(s(rs.getString("estado"))).append("}");
+                }
+            }
+        } catch (SQLException ex) { System.out.println("Error BD: " + ex.getMessage()); }
+        return sb.append("]").toString();
+    }
+
+    static void rutasApi(HttpServer http) {
+        rutaEstaciones(http);
+        http.createContext("/api/operarios", ex ->
+                responder(ex, 200, JSON, jsonOperarios().getBytes(StandardCharsets.UTF_8)));
+        http.createContext("/api/riegos", ex -> {
+            Map<String, String> q = consulta(ex.getRequestURI().getRawQuery());
+            responder(ex, 200, JSON, jsonRiegos(q.getOrDefault("estado", "")).getBytes(StandardCharsets.UTF_8));
+        });
+        http.createContext("/api/eventos", ex -> {
+            Map<String, String> q = consulta(ex.getRequestURI().getRawQuery());
+            int limite = 50;
+            try { limite = Integer.parseInt(q.getOrDefault("limite", "50")); } catch (NumberFormatException ignored) { }
+            responder(ex, 200, JSON, Auditoria.ultimosJson(limite).getBytes(StandardCharsets.UTF_8));
+        });
+    }
+
+
+
+    // === PEGAR DENTRO DE LA CLASE WM_Central (junto a lo del paso anterior) ===
+
+    // Clave que debe enviar WM_W en la cabecera X-API-Key para escribir en la API (variable de entorno API_KEY).
+    static final String API_KEY = System.getenv().getOrDefault("API_KEY", "wm-clave-dev");
+
+    static String ipDe(HttpExchange ex) { return ex.getRemoteAddress().getAddress().getHostAddress(); }
+
+    static boolean autorizado(HttpExchange ex) {
+        String k = ex.getRequestHeaders().getFirst("X-API-Key");
+        boolean ok = k != null && java.security.MessageDigest.isEqual(
+                k.getBytes(StandardCharsets.UTF_8), API_KEY.getBytes(StandardCharsets.UTF_8));
+        if (!ok) Auditoria.aviso("WM_W", "-", ipDe(ex), "API_NO_AUTORIZADA",
+                ex.getRequestMethod() + " " + ex.getRequestURI().getPath());
+        return ok;
+    }
+
+    // Lee un campo sencillo de un JSON plano: {"ciudad":"Alicante","temp":-1.5,"lluvia":true}
+    static String campo(String json, String nombre) {
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"" + nombre + "\"\\s*:\\s*(?:\"([^\"]*)\"|(-?[0-9.]+|true|false))").matcher(json);
+        if (!m.find()) return null;
+        return m.group(1) != null ? m.group(1) : m.group(2);
+    }
+
+    // WM_W avisa de una alerta climática: si la estación está libre se bloquea ya; si riega, el riego termina
+    // con normalidad y se bloquea al recibir el FIN (ver el cambio en procesarEstado).
+    static void activarAlerta(Estacion e, String cuerpo, String ip) {
+        String motivo = campo(cuerpo, "motivo");
+        String ciudad = campo(cuerpo, "ciudad");
+        boolean nueva = !e.alerta;
+        e.alertaMotivo = motivo == null ? "alerta climatica" : motivo;
+        if (ciudad != null) e.ciudad = ciudad;
+        e.alerta = true;
+        if (nueva) {
+            evento("Alerta climatica en " + e.id + ": " + e.alertaMotivo);
+            Auditoria.aviso("WM_W", e.id, ip, "ALERTA_CLIMA", e.alertaMotivo);
+        }
+        synchronized (e) {
+            if (e.estado.equals("DISPONIBLE")) bloquearPorClima(e);
+        }
+    }
+
+    static void bloquearPorClima(Estacion e) {
+        e.estado = "FUERA_DE_SERVICIO";
+        e.caudal = 0; e.volumen = 0; e.operario = "-";
+        e.bloqueoPorClima = true;
+        enviarKafka("ws-ordenes", e.id, e.id + "#BLOCK");
+        evento(e.id + " fuera de servicio por clima");
+        Auditoria.aviso("CENTRAL", e.id, "-", "BLOQUEO", "fuera de servicio por alerta climatica");
+        mostrarPanel();
+    }
+
+    // WM_W cancela la alerta: solo se reactiva si el bloqueo lo causó el clima (no uno hecho a mano desde el panel).
+    static void cancelarAlerta(Estacion e, String ip) {
+        if (!e.alerta) return;
+        e.alerta = false;
+        e.alertaMotivo = "-";
+        evento("Alerta climatica cancelada en " + e.id);
+        Auditoria.info("WM_W", e.id, ip, "ALERTA_CANCELADA", "clima favorable");
+        synchronized (e) {
+            if (e.bloqueoPorClima && e.estado.equals("FUERA_DE_SERVICIO")) {
+                e.estado = "DISPONIBLE";
+                enviarKafka("ws-ordenes", e.id, e.id + "#ACTIVATE");
+                evento(e.id + " reactivada: clima favorable");
+                Auditoria.info("CENTRAL", e.id, "-", "ACTIVACION", "reactivada al cancelarse la alerta climatica");
+                mostrarPanel();
+            }
+            e.bloqueoPorClima = false;
+        }
+    }
+
+    // WM_W informa del clima actual (solo para mostrarlo; no se audita porque llega cada pocos segundos).
+    static void actualizarClima(Estacion e, String cuerpo) {
+        String c = campo(cuerpo, "ciudad");
+        if (c != null) e.ciudad = c;
+        String t = campo(cuerpo, "temp");
+        if (t != null) { try { e.temp = Double.parseDouble(t); } catch (NumberFormatException ignored) { } }
+        String ll = campo(cuerpo, "lluvia");
+        if (ll != null) e.lluvia = ll.equals("true");
+    }
+
+
+    static String jsonEstacion(Estacion e) {
+        return "{\"id\":" + s(e.id) + ",\"ubicacion\":" + s(e.ubicacion) + ",\"estado\":" + s(e.estado)
+             + ",\"caudal\":" + n1(e.caudal) + ",\"volumen\":" + n1(e.volumen)
+             + ",\"operario\":" + s(e.operario)
+             + ",\"ciudad\":" + s(e.ciudad)
+             + ",\"temp\":" + (Double.isNaN(e.temp) ? "null" : n1(e.temp))
+             + ",\"lluvia\":" + e.lluvia
+             + ",\"alerta\":" + e.alerta
+             + ",\"alertaMotivo\":" + s(e.alertaMotivo)
+             + ",\"bloqueoPorClima\":" + e.bloqueoPorClima + "}";
+    }
+
+
+    static void rutaEstaciones(HttpServer http) {
+        http.createContext("/api/estaciones", ex -> {
+            String metodo = ex.getRequestMethod();
+            String resto = ex.getRequestURI().getPath().substring("/api/estaciones".length());   // "", "/WS-01", "/WS-01/alerta"
+
+            if (metodo.equals("GET")) {
+                if (resto.isEmpty() || resto.equals("/")) {
+                    responder(ex, 200, JSON, jsonEstaciones().getBytes(StandardCharsets.UTF_8));
+                    return;
+                }
+                Estacion e = estaciones.get(resto.substring(1));
+                if (e == null) responder(ex, 404, JSON, "{\"error\":\"estacion inexistente\"}".getBytes(StandardCharsets.UTF_8));
+                else responder(ex, 200, JSON, jsonEstacion(e).getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+
+            if (metodo.equals("PUT") || metodo.equals("DELETE")) {
+                if (!autorizado(ex)) { responder(ex, 401, JSON, "{\"error\":\"no autorizado\"}".getBytes(StandardCharsets.UTF_8)); return; }
+                String[] p = resto.split("/");                       // ["", "WS-01", "alerta"]
+                if (p.length != 3) { responder(ex, 404, JSON, "{\"error\":\"ruta desconocida\"}".getBytes(StandardCharsets.UTF_8)); return; }
+                Estacion e = estaciones.get(p[1]);
+                if (e == null) { responder(ex, 404, JSON, "{\"error\":\"estacion inexistente\"}".getBytes(StandardCharsets.UTF_8)); return; }
+                String cuerpo = new String(ex.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+
+                if (p[2].equals("alerta") && metodo.equals("PUT")) activarAlerta(e, cuerpo, ipDe(ex));
+                else if (p[2].equals("alerta") && metodo.equals("DELETE")) cancelarAlerta(e, ipDe(ex));
+                else if (p[2].equals("clima") && metodo.equals("PUT")) actualizarClima(e, cuerpo);
+                else { responder(ex, 405, JSON, "{\"error\":\"metodo no permitido\"}".getBytes(StandardCharsets.UTF_8)); return; }
+                responder(ex, 200, JSON, jsonEstacion(e).getBytes(StandardCharsets.UTF_8));
+                return;
+            }
+            responder(ex, 405, "text/plain", "metodo no permitido".getBytes());
+        });
+    }
 
     }
