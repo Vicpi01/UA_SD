@@ -75,23 +75,31 @@ public class WM_Central {
             
             
             String linea;
+        
             while ((linea = Trama.recibir(in, out)) != null) {
-                if (!linea.startsWith("PING#")) System.out.println("Recibido: " + linea);
+                linea = Autenticacion.entrada(sesion, linea, ip);
+                String respuesta;
+                if (linea == null) {
+                    respuesta = "KO#mensaje cifrado invalido";
+                } else {
+                    if (!linea.startsWith("PING#")) System.out.println("Recibido: " + linea);
+                    respuesta = Autenticacion.manejar(sesion, linea, ip);
+                    if (respuesta == null) respuesta = procesar(linea, ip);
+                }
             
-                String respuesta = Autenticacion.manejar(sesion, linea, ip);
-                if (respuesta == null) respuesta = procesar(linea, ip);
-
                 if (sesion.autenticada && idEstacion == null) {
                     idEstacion = sesion.id;
                     Estacion e = estaciones.get(idEstacion);
-                    if (e != null) { e.estado = "DISPONIBLE"; mostrarPanel(); }
+                    if (e != null) {
+                        e.estado = sesion.trasRevocacion ? "FUERA_DE_SERVICIO" : "DISPONIBLE";
+                        mostrarPanel();
+                    }
                 }
-            
-                if (respuesta.equals("OK")
+                if (respuesta.equals("OK") && (linea != null)
                         && (linea.startsWith("REGISTER#") || linea.startsWith("AUTH#"))) {
                     idEstacion = linea.split("#")[1];
                 }
-                Trama.enviar(in, out, respuesta);
+                Trama.enviar(in, out, Autenticacion.salida(sesion, respuesta));
                 if (sesion.cerrar) break;
             }
         } catch (SocketTimeoutException e) {
@@ -99,6 +107,7 @@ public class WM_Central {
         } catch (IOException e) {
             System.out.println("Conexión cerrada: " + e.getMessage());
         }finally {
+            Autenticacion.cerrar(sesion);
             if (idEstacion != null) {
                 Estacion est = estaciones.get(idEstacion);
                 if (est != null) {
@@ -251,12 +260,11 @@ public class WM_Central {
        return "OK";
     }
 
-
     static KafkaProducer<String, String> productor;
-
     static void enviarKafka(String topic, String clave, String valor) {
         try {
-            if (productor != null) productor.send(new ProducerRecord<>(topic, clave, valor));
+            String v = Autenticacion.salidaKafka(topic, clave, valor);
+            if (v != null && productor != null) productor.send(new ProducerRecord<>(topic, clave, v));
         } catch (Exception e) {
             System.out.println("Kafka no disponible: " + e.getMessage());
         }
@@ -293,7 +301,10 @@ public class WM_Central {
             System.out.println("Kafka: escuchando " + topic);
             while (true) {
                 for (ConsumerRecord<String, String> r : c.poll(Duration.ofMillis(500))) {
-                    try { accion.accept(r.value()); }
+                    try {
+                        String v = Autenticacion.entradaKafka(topic, r.key(), r.value());
+                        if (v != null) accion.accept(v);
+                    }
                     catch (Exception ex) { System.out.println("Mensaje inválido en " + topic + ": " + r.value()); }
                 }
             }
@@ -761,6 +772,20 @@ public class WM_Central {
     }
 
 
+  // === PEGAR DENTRO DE LA CLASE WM_Central ===
+
+    // Revocación de claves de una estación (POST /api/estaciones/{id}/restaurar-claves).
+    // La estación queda FUERA_DE_SERVICIO, pierde su clave de sesión y tiene que autenticarse de nuevo.
+    static void restaurarClaves(Estacion e, String ip) {
+        synchronized (e) {
+            if (!e.estado.equals("DESCONECTADA")) bloquear(e);   // para y bloquea; la orden aún va con la clave vieja
+        }
+        Autenticacion.revocar(e.id, ip);
+        evento("Claves de " + e.id + " revocadas: debe autenticarse de nuevo");
+        mostrarPanel();
+    }
+
+    // SUSTITUYE a la jsonEstacion anterior: añade claveActiva y clavesRevocadas.
     static String jsonEstacion(Estacion e) {
         return "{\"id\":" + s(e.id) + ",\"ubicacion\":" + s(e.ubicacion) + ",\"estado\":" + s(e.estado)
              + ",\"caudal\":" + n1(e.caudal) + ",\"volumen\":" + n1(e.volumen)
@@ -770,10 +795,12 @@ public class WM_Central {
              + ",\"lluvia\":" + e.lluvia
              + ",\"alerta\":" + e.alerta
              + ",\"alertaMotivo\":" + s(e.alertaMotivo)
-             + ",\"bloqueoPorClima\":" + e.bloqueoPorClima + "}";
+             + ",\"bloqueoPorClima\":" + e.bloqueoPorClima
+             + ",\"claveActiva\":" + Autenticacion.claves.containsKey(e.id)
+             + ",\"clavesRevocadas\":" + Autenticacion.revocadas.contains(e.id) + "}";
     }
 
-
+    // SUSTITUYE a la rutaEstaciones anterior: añade POST .../restaurar-claves.
     static void rutaEstaciones(HttpServer http) {
         http.createContext("/api/estaciones", ex -> {
             String metodo = ex.getRequestMethod();
@@ -790,7 +817,7 @@ public class WM_Central {
                 return;
             }
 
-            if (metodo.equals("PUT") || metodo.equals("DELETE")) {
+            if (metodo.equals("PUT") || metodo.equals("DELETE") || metodo.equals("POST")) {
                 if (!autorizado(ex)) { responder(ex, 401, JSON, "{\"error\":\"no autorizado\"}".getBytes(StandardCharsets.UTF_8)); return; }
                 String[] p = resto.split("/");                       // ["", "WS-01", "alerta"]
                 if (p.length != 3) { responder(ex, 404, JSON, "{\"error\":\"ruta desconocida\"}".getBytes(StandardCharsets.UTF_8)); return; }
@@ -801,6 +828,7 @@ public class WM_Central {
                 if (p[2].equals("alerta") && metodo.equals("PUT")) activarAlerta(e, cuerpo, ipDe(ex));
                 else if (p[2].equals("alerta") && metodo.equals("DELETE")) cancelarAlerta(e, ipDe(ex));
                 else if (p[2].equals("clima") && metodo.equals("PUT")) actualizarClima(e, cuerpo);
+                else if (p[2].equals("restaurar-claves") && metodo.equals("POST")) restaurarClaves(e, ipDe(ex));
                 else { responder(ex, 405, JSON, "{\"error\":\"metodo no permitido\"}".getBytes(StandardCharsets.UTF_8)); return; }
                 responder(ex, 200, JSON, jsonEstacion(e).getBytes(StandardCharsets.UTF_8));
                 return;
@@ -808,5 +836,9 @@ public class WM_Central {
             responder(ex, 405, "text/plain", "metodo no permitido".getBytes());
         });
     }
+// === FIN ===
+
+
+
 
     }
