@@ -10,5 +10,6 @@ WORKDIR /app
 COPY --from=build /app/target/wm-central.jar app.jar
 RUN mkdir -p /data
 ENV DB_PATH=/data/central.db
+ENV AUDIT_PATH=/data/auditoria.log
 EXPOSE 7000
 ENTRYPOINT ["java", "-jar", "app.jar"]
