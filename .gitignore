@@ -6,3 +6,6 @@ hs_err_pid*.log
 replay_pid*.log
 auditoria.log
 secretos.properties
+.env
+secrets/*.p12
+secrets/*.cer

@@ -1,0 +1,21 @@
+services:
+  registry:
+    build:
+      context: ./WM_Registry
+    environment:
+      REGISTRY_PORT: "8443"
+      REGISTRY_DB: /data/registry.db
+      REGISTRY_KEYSTORE_PATH: /run/secrets/registry-keystore.p12
+      REGISTRY_KEYSTORE_PASSWORD: ${TLS_STORE_PASSWORD:-local-only-changeit}
+      REGISTRY_SERVICE_TOKEN: ${REGISTRY_SERVICE_TOKEN:-local-central-service-changeit}
+      REGISTRY_ADMIN_TOKEN: ${REGISTRY_ADMIN_TOKEN:-local-registry-admin-changeit}
+      REGISTRY_ENROLLMENTS: "WS-01=${WS01_ENROLL_TOKEN:-local-ws01-enroll-changeit};WS-02=${WS02_ENROLL_TOKEN:-local-ws02-enroll-changeit}"
+    ports:
+      - "8443:8443"
+    volumes:
+      - registry-data:/data
+      - ./secrets:/run/secrets:ro
+    restart: unless-stopped
+
+volumes:
+  registry-data:
