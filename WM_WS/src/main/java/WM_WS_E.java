@@ -29,6 +29,11 @@ public class WM_WS_E {
     private int segundosObjetivo;
     private int segundosTranscurridos;
 
+    // Clave de sesión (AES-256) que el Monitor recibe de CENTRAL y le entrega por KEY#. Con ella se cifran
+    // los mensajes de Kafka con CENTRAL (ws-estado y ws-ordenes). Mientras no la tenga, funciona en claro.
+    private volatile byte[] clave;
+    private volatile long pendienteDesde;   // instante en que hay un riego por recuperar esperando a la clave (0 = ninguno)
+
     private final String broker; // null = sin Kafka (modo local)
     private KafkaProducer<String, String> productor;
     private boolean kafkaIniciado;
@@ -87,7 +92,9 @@ public class WM_WS_E {
         }
     }
 
+    // Se llama al recibir la clave (o tras 3 s sin ella): el FIN del riego interrumpido debe ir cifrado como todo lo demás.
     private void recuperarRiegoPendiente() {
+        pendienteDesde = 0;
         try {
             Path f = ficheroRiego();
             if (!Files.exists(f)) return;
@@ -172,6 +179,7 @@ public class WM_WS_E {
             if (id == null) {
                 return; // aún no conoce su ID (el Monitor no ha conectado)
             }
+            if (pendienteDesde != 0 && System.currentTimeMillis() - pendienteDesde > 3000) recuperarRiegoPendiente();
             String anterior = estado;
             recalcularEstado();
             if (!riego && !anterior.equals(estado)) mostrarEstado();   // p. ej. pasa a AVERIADA al caerse el Monitor
@@ -268,12 +276,30 @@ public class WM_WS_E {
         System.out.println("Petición enviada a CENTRAL como " + op + ". Esperando autorización...");
     }
 
-    private void publicar(String topic, String clave, String valor) {
+    private void publicar(String topic, String claveKafka, String valor) {
         if (productor == null) return;
         try {
-            productor.send(new ProducerRecord<>(topic, clave, valor));
+            byte[] k = clave;
+            // ws-estado y ws-ordenes van cifrados con la clave de sesión; fo-peticiones lo envían los operarios, sin cifrar.
+            if (k != null && topic.startsWith("ws-")) valor = Cripto.cifrar(k, valor, id);
+            productor.send(new ProducerRecord<>(topic, claveKafka, valor));
         } catch (Exception e) {
             System.out.println("Imposible conectar con CENTRAL (Kafka): " + e.getMessage());
+        }
+    }
+
+    // El Monitor entrega la clave de sesión (Base64, 32 bytes). Puede cambiar si CENTRAL la revoca y se vuelve a autenticar.
+    private void recibirClave(String base64) {
+        try {
+            byte[] k = Cripto.deB64(base64.trim());
+            if (k.length != 32) { System.out.println("Clave de sesión recibida con tamaño no válido: se ignora"); return; }
+            boolean nueva = clave == null;
+            clave = k;
+            System.out.println(nueva ? "Clave de sesión recibida del Monitor: los mensajes con CENTRAL van cifrados"
+                                     : "Clave de sesión renovada por el Monitor");
+            if (pendienteDesde != 0) recuperarRiegoPendiente();
+        } catch (IllegalArgumentException e) {
+            System.out.println("Clave de sesión recibida no válida: se ignora");
         }
     }
 
@@ -292,7 +318,18 @@ public class WM_WS_E {
         // Grupo propio y único en cada arranque: recibe todas las órdenes nuevas y no repite las antiguas.
         String grupo = "engine-" + id + "-" + System.currentTimeMillis();
 
-        Thread hiloOrdenes = new Thread(() -> escuchar("ws-ordenes", grupo, (clave, valor) -> {
+        Thread hiloOrdenes = new Thread(() -> escuchar("ws-ordenes", grupo, (claveKafka, valorRecibido) -> {
+            String valor = valorRecibido;
+            byte[] k = clave;
+            if (k != null) {                                   // con clave de sesión, las órdenes solo valen si llegan cifradas y auténticas
+                if (!id.equals(claveKafka)) return;            // la clave del mensaje es el id de la estación destinataria
+                try {
+                    valor = Cripto.descifrar(k, valorRecibido, id);
+                } catch (SecurityException e) {
+                    System.out.println("Orden descartada: no se pudo descifrar (" + e.getMessage() + ")");
+                    return;
+                }
+            }
             String[] c = valor.split("#");
             if (c.length >= 2 && c[0].equals(id)) ordenes.add(valor);
         }));
@@ -372,7 +409,7 @@ public class WM_WS_E {
                 fallos = 0;
                 System.out.println("Conectado al Monitor: " + identificacion);
                 engine.iniciarKafka();
-                engine.recuperarRiegoPendiente();
+                engine.pendienteDesde = System.currentTimeMillis();   // se recupera al llegar la clave (o a los 3 s)
                 engine.recalcularEstado();
                 engine.mostrarEstado();
 
@@ -380,6 +417,8 @@ public class WM_WS_E {
                 while ((mensaje = in.readLine()) != null) {
                     if (mensaje.startsWith("SALUD#")) {
                         out.println(engine.comprobarSalud());
+                    } else if (mensaje.startsWith("KEY#")) {
+                        engine.recibirClave(mensaje.substring("KEY#".length()));
                     }
                 }
                 engine.sinMonitor = true;

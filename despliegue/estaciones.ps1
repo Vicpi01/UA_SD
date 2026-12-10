@@ -51,9 +51,14 @@ for ($i = $Desde; $i -lt ($Desde + $Cantidad); $i++) {
             exit 1
         }
         $env:WS_ENROLL_TOKEN = $tokenAlta
-        $carpetaSecretos = (Join-Path (Split-Path $PSScriptRoot -Parent) 'secrets').Replace('\', '/')
+               # Solo se monta la carpeta secrets si se usa un truststore local (certificado autofirmado)
+        $montajeSecretos = ""
+        if (-not [string]::IsNullOrWhiteSpace($env:REGISTRY_TRUSTSTORE_PATH)) {
+            $carpetaSecretos = (Join-Path (Split-Path $PSScriptRoot -Parent) 'secrets').Replace('\', '/')
+            $montajeSecretos = "-v '${carpetaSecretos}:/run/secrets:ro'"
+        }
         # -p publica el puerto del Monitor hacia fuera del PC (necesario solo en modo repartido, no molesta en modo normal)
-        $cmd = "`$host.UI.RawUI.WindowTitle = 'MONITOR $id'; docker run --rm -it --name $mon --network $RED -p ${puerto}:${puerto} -v `"${carpetaSecretos}:/run/secrets:ro`" -e REGISTRY_URL -e WS_ENROLL_TOKEN -e REGISTRY_TRUSTSTORE_PATH -e REGISTRY_TRUSTSTORE_PASSWORD $IMG_WS WM_WS_M $puerto $CENTRAL_HOST $CENTRAL_PORT $id '$ubi'"
+        $cmd = "`$host.UI.RawUI.WindowTitle = 'MONITOR $id'; docker run --rm -it --name $mon --network $RED -p ${puerto}:${puerto} $montajeSecretos -e REGISTRY_URL -e WS_ENROLL_TOKEN -e REGISTRY_TRUSTSTORE_PATH -e REGISTRY_TRUSTSTORE_PASSWORD $IMG_WS WM_WS_M $puerto $CENTRAL_HOST $CENTRAL_PORT $id '$ubi'"
         Start-Process powershell -ArgumentList '-NoExit', '-Command', $cmd
         Write-Host "Monitor de $id lanzado ($mon, puerto $puerto, '$ubi')" -ForegroundColor Green
         Start-Sleep -Seconds 3

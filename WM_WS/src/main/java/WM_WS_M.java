@@ -210,7 +210,19 @@ public class WM_WS_M {
             out.flush();
             System.out.println("Engine conectado a Monitor (" + id + ")");
 
+            String claveEnviada = null;   // última clave de sesión entregada a este Engine
             while (true) {
+                // El Engine cifra sus mensajes de Kafka con la clave de sesión que CENTRAL dio al Monitor.
+                // Se le entrega al conectar y de nuevo cada vez que cambia (nueva autenticación tras una revocación).
+                if (claveSesion != null) {
+                    String actual = Cripto.aB64(claveSesion);
+                    if (!actual.equals(claveEnviada)) {
+                        out.write(("KEY#" + actual + "\n").getBytes());
+                        out.flush();
+                        claveEnviada = actual;
+                        System.out.println("Clave de sesión entregada al Engine");
+                    }
+                }
                 out.write(("SALUD#" + id + "\n").getBytes());
                 out.flush();
                 String respuesta = in.readLine();

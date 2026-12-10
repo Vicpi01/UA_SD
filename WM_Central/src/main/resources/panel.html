@@ -1,75 +1,239 @@
 <!DOCTYPE html>
-<html lang="es"><head><meta charset="utf-8"><title>WaterManagement · CENTRAL</title>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WaterManagement · Panel de control</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:0;background:#f3f5f7;color:#1c2b36}
-header{background:#12354a;color:#fff;padding:14px 24px;display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap}
-main{padding:20px 24px;max-width:1150px;margin:auto}
-.acciones{margin-bottom:12px;display:flex;gap:8px;flex-wrap:wrap}
-button{border:0;border-radius:6px;padding:7px 12px;cursor:pointer;font-weight:600;background:#12354a;color:#fff}
-button.verde{background:#2e9e4f}button.naranja{background:#e07b00}button.rojo{background:#c0392b}
-button:disabled{opacity:.3;cursor:not-allowed}
-table{width:100%;border-collapse:collapse;background:#fff;box-shadow:0 1px 4px #0002}
-th,td{padding:10px 12px;text-align:left}th{background:#e8edf1}
-.DISPONIBLE{background:#8fd19e}
-.REGANDO{background:#8fd19e;animation:parpadeo 1s infinite}
-.FUGA{background:#e5484d;color:#fff}
-.FUERA_DE_SERVICIO{background:#f5a524}
-.DESCONECTADA{background:#c9cfd4}
-@keyframes parpadeo{50%{background:#2e9e4f;color:#fff}}
-.leyenda{display:flex;gap:16px;margin:0 0 12px;font-size:14px;flex-wrap:wrap}
-.leyenda span::before{content:'';display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px;background:var(--c)}
-#eventos{background:#101820;color:#b6f2c4;font-family:monospace;padding:12px;margin-top:16px;border-radius:6px;min-height:120px;white-space:pre-wrap;font-size:13px}
-</style></head><body>
-<header><h2 style="margin:0">WaterManagement · CENTRAL</h2><span id="resumen"></span></header>
-<main>
-<div class="acciones">
-  <button class="verde" onclick="regar('ALL')">Regar todas</button>
-  <button class="rojo" onclick="orden('STOP','ALL')">Parar todas</button>
-  <button class="naranja" onclick="orden('BLOCK','ALL')">Bloquear todas</button>
-  <button onclick="orden('ACTIVATE','ALL')">Activar todas</button>
-</div>
-<div class="leyenda">
-  <span style="--c:#8fd19e">Disponible / Regando (parpadea)</span>
-  <span style="--c:#e5484d">Fuga</span>
-  <span style="--c:#f5a524">Fuera de servicio</span>
-  <span style="--c:#c9cfd4">Desconectada</span>
-</div>
-<table><thead><tr><th>ID</th><th>Ubicación</th><th>Estado</th><th>Caudal</th><th>Volumen</th><th>Operario</th><th>Acciones</th></tr></thead>
-<tbody id="filas"></tbody></table>
-<div id="eventos"></div>
-</main>
-<script>
-const NOMBRES={DISPONIBLE:'Disponible',REGANDO:'Regando',FUGA:'Fuga',FUERA_DE_SERVICIO:'Fuera de servicio',DESCONECTADA:'Desconectada'};
+  :root {
+    --bg: #0b1a22; --panel: #10252f; --panel2: #143040; --linea: #1f4152; --texto: #dbe9ee; --suave: #8aa6b3;
+    --verde: #2e9e5b; --verde-c: #1d6b3e; --rojo: #d64545; --naranja: #e08a2c; --gris: #5d717b; --azul: #3b9ad9;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--texto); font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding: 14px 22px; border-bottom: 1px solid var(--linea); background: var(--panel); }
+  header h1 { margin: 0; font-size: 18px; font-weight: 600; }
+  header h1 span { color: var(--suave); font-weight: 400; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
+  .chip { padding: 4px 10px; border-radius: 999px; border: 1px solid var(--linea); font-size: 12px; background: var(--panel2); }
+  .chip b { margin-right: 4px; }
+  .conexion { font-size: 12px; color: var(--suave); }
+  .conexion i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--gris); margin-right: 5px; }
+  .conexion.ok i { background: var(--verde); } .conexion.mal i { background: var(--rojo); }
+  main { display: grid; grid-template-columns: 1fr 360px; gap: 18px; padding: 18px 22px; }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  h2 { margin: 0 0 10px; font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--suave); font-weight: 600; }
+  .rejilla { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; }
+  .ws { border-radius: 10px; padding: 12px 14px; border: 2px solid transparent; cursor: pointer; background: var(--gris); color: #fff; min-height: 112px; position: relative; transition: transform .1s; }
+  .ws:hover { transform: translateY(-2px); }
+  .ws.sel { border-color: #fff; }
+  .ws .id { font-weight: 700; font-size: 16px; }
+  .ws .ubi { opacity: .9; font-size: 12px; margin-bottom: 6px; }
+  .ws .est { font-size: 12px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; }
+  .ws .dato { font-size: 12px; margin-top: 4px; opacity: .95; }
+  .ws.DISPONIBLE { background: var(--verde); }
+  .ws.REGANDO { background: var(--verde); animation: parpadeo 1s infinite; }
+  .ws.FUGA { background: var(--rojo); }
+  .ws.FUERA_DE_SERVICIO { background: var(--naranja); }
+  .ws.DESCONECTADA { background: var(--gris); }
+  .ws .alerta { position: absolute; top: 8px; right: 10px; font-size: 11px; background: rgba(0,0,0,.35); padding: 2px 6px; border-radius: 6px; }
+  @keyframes parpadeo { 0%,100% { background: var(--verde); } 50% { background: var(--verde-c); } }
+  .caja { background: var(--panel); border: 1px solid var(--linea); border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+  .detalle .nombre { font-size: 20px; font-weight: 700; }
+  .detalle .sub { color: var(--suave); margin-bottom: 10px; }
+  .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+  .kv div { background: var(--panel2); border-radius: 8px; padding: 8px 10px; }
+  .kv small { display: block; color: var(--suave); font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  .kv b { font-size: 16px; }
+  .botones { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--linea); background: var(--panel2); color: var(--texto); padding: 7px 12px; }
+  button:hover { border-color: var(--azul); }
+  button.peligro { border-color: #7a2c2c; color: #ffb3b3; } button.peligro:hover { border-color: var(--rojo); }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  label { display: block; font-size: 12px; color: var(--suave); margin: 8px 0 3px; }
+  input { width: 100%; font: inherit; color: var(--texto); background: var(--panel2); border: 1px solid var(--linea); border-radius: 8px; padding: 7px 9px; }
+  .aviso { font-size: 12px; margin-top: 8px; min-height: 16px; }
+  .aviso.ok { color: #7fd6a0; } .aviso.error { color: #ff9b9b; }
+  .eventos { max-height: 300px; overflow: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+  .eventos div { padding: 3px 0; border-bottom: 1px solid var(--linea); word-break: break-word; }
+  .eventos .e-ERR, .eventos .e-ERROR { color: #ff9b9b; } .eventos .e-WARN, .eventos .e-AVISO { color: #f2c27a; }
+  .vacio { color: var(--suave); }
+  details summary { cursor: pointer; color: var(--suave); }
+</style>
+</head>
+<body>
+<header>
+  <h1>WaterManagement <span>· Panel de control</span></h1>
+  <div class="conexion" id="conexion"><i></i><span>Conectando…</span></div>
+  <div class="chips" id="chips"></div>
+</header>
 
-function regar(ws){
-  const s=prompt('Duración del riego en segundos','30');
-  if(s===null) return;
-  orden('START',ws,s);
+<main>
+  <section>
+    <h2>Estaciones de riego</h2>
+    <div class="rejilla" id="rejilla"><span class="vacio">Cargando…</span></div>
+    <div class="caja" style="margin-top:16px">
+      <details>
+        <summary>Conexión con la API</summary>
+        <label for="base">Dirección de CENTRAL</label>
+        <input id="base" placeholder="https://tu-dominio.up.railway.app">
+        <label for="clave">Clave de la API (X-API-Key), necesaria para modificar</label>
+        <input id="clave" type="password" placeholder="solo se guarda en este navegador">
+        <div class="botones"><button id="guardar">Guardar y recargar</button></div>
+      </details>
+    </div>
+  </section>
+
+  <aside>
+    <div class="caja detalle" id="detalle"><span class="vacio">Selecciona una estación.</span></div>
+    <div class="caja">
+      <h2>Eventos y auditoría</h2>
+      <div class="eventos" id="eventos"><span class="vacio">Sin eventos todavía.</span></div>
+    </div>
+  </aside>
+</main>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const ETIQUETA = { DISPONIBLE: "Disponible", REGANDO: "Regando", FUGA: "Fuga", FUERA_DE_SERVICIO: "Fuera de servicio", DESCONECTADA: "Desconectada" };
+
+function leer(k) { try { return localStorage.getItem(k) || ""; } catch (e) { return ""; } }
+function guardar(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* sin almacenamiento */ } }
+
+let base = leer("wm_base") || (location.protocol.startsWith("http") ? location.origin : "");
+let clave = leer("wm_clave");
+let estaciones = [], seleccion = null;
+
+$("base").value = base; $("clave").value = clave;
+$("guardar").onclick = () => {
+  base = $("base").value.trim().replace(/\/+$/, ""); clave = $("clave").value.trim();
+  guardar("wm_base", base); guardar("wm_clave", clave); refrescar();
+};
+
+function esc(t) { return String(t == null ? "" : t).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+async function api(metodo, ruta, cuerpo) {
+  const cab = {};
+  if (clave) cab["X-API-Key"] = clave;
+  if (cuerpo !== undefined) cab["Content-Type"] = "application/json";
+  const r = await fetch(base + ruta, { method: metodo, headers: cab, body: cuerpo === undefined ? undefined : JSON.stringify(cuerpo) });
+  const txt = await r.text();
+  let datos = null; try { datos = JSON.parse(txt); } catch (e) { datos = txt; }
+  if (!r.ok) throw new Error((datos && datos.error) || (typeof datos === "string" && datos) || ("HTTP " + r.status));
+  return datos;
 }
-async function orden(accion,ws,seg){
-  const r=await fetch('/api/orden?accion='+accion+'&ws='+encodeURIComponent(ws)+(seg?'&segundos='+encodeURIComponent(seg):''),{method:'POST'});
-  if(!r.ok) alert(await r.text());
-  refrescar();
+
+function estadoVisual(e) { return ETIQUETA[e.estado] ? e.estado : "DESCONECTADA"; }
+
+function dibujarChips() {
+  const c = {}; estaciones.forEach(e => { const s = estadoVisual(e); c[s] = (c[s] || 0) + 1; });
+  const colores = { DISPONIBLE: "var(--verde)", REGANDO: "var(--verde)", FUGA: "var(--rojo)", FUERA_DE_SERVICIO: "var(--naranja)", DESCONECTADA: "var(--gris)" };
+  $("chips").innerHTML = Object.keys(ETIQUETA).map(k =>
+    `<span class="chip"><b style="color:${colores[k]}">●</b>${c[k] || 0} ${ETIQUETA[k]}</span>`).join("");
 }
-async function refrescar(){
-  try{
-    const d=await (await fetch('/api/estado')).json();
-    document.getElementById('filas').innerHTML=d.estaciones.map(e=>{
-      const regando=e.estado==='REGANDO';
-      const bloqueable=e.estado!=='DESCONECTADA'&&e.estado!=='FUERA_DE_SERVICIO';
-      return `<tr><td>${e.id}</td><td>${e.ubicacion}</td>
-        <td class="${e.estado}">${NOMBRES[e.estado]||e.estado}</td>
-        <td>${regando?e.caudal+' L/min':'—'}</td><td>${regando?e.volumen+' L':'—'}</td><td>${regando?e.operario:'—'}</td>
-        <td><button class="verde" ${e.estado==='DISPONIBLE'?'':'disabled'} onclick="regar('${e.id}')">Regar</button>
-        <button class="rojo" ${regando?'':'disabled'} onclick="orden('STOP','${e.id}')">Parar</button>
-        <button class="naranja" ${bloqueable?'':'disabled'} onclick="orden('BLOCK','${e.id}')">Bloquear</button>
-        <button ${e.estado==='FUERA_DE_SERVICIO'?'':'disabled'} onclick="orden('ACTIVATE','${e.id}')">Activar</button></td></tr>`;
-    }).join('');
-    document.getElementById('eventos').textContent=d.eventos.join('\n');
-    const n=k=>d.estaciones.filter(e=>e.estado===k).length;
-    document.getElementById('resumen').textContent=
-      `Disponibles ${n('DISPONIBLE')} · Regando ${n('REGANDO')} · Fuga ${n('FUGA')} · Fuera de servicio ${n('FUERA_DE_SERVICIO')} · Desconectadas ${n('DESCONECTADA')}`;
-  }catch(err){document.getElementById('resumen').textContent='Sin conexión con CENTRAL';}
+
+function dibujarRejilla() {
+  if (!estaciones.length) { $("rejilla").innerHTML = '<span class="vacio">No hay estaciones registradas.</span>'; return; }
+  $("rejilla").innerHTML = estaciones.map(e => {
+    const s = estadoVisual(e);
+    const dato = s === "REGANDO" ? `<div class="dato">${e.caudal} L/min · ${e.volumen} L<br>Operario ${esc(e.operario)}</div>` : "";
+    const al = e.alerta ? `<span class="alerta">⚠ alerta</span>` : "";
+    return `<div class="ws ${s}${seleccion === e.id ? " sel" : ""}" data-id="${esc(e.id)}">${al}
+      <div class="id">${esc(e.id)}</div><div class="ubi">${esc(e.ubicacion)}</div>
+      <div class="est">${ETIQUETA[s]}</div>${dato}</div>`;
+  }).join("");
+  document.querySelectorAll(".ws").forEach(n => n.onclick = () => { seleccion = n.dataset.id; dibujarRejilla(); dibujarDetalle(); });
 }
-refrescar();setInterval(refrescar,1000);
-</script></body></html>
+
+function dibujarDetalle() {
+  const e = estaciones.find(x => x.id === seleccion);
+  if (!e) { $("detalle").innerHTML = '<span class="vacio">Selecciona una estación.</span>'; return; }
+  const s = estadoVisual(e);
+  const temp = e.temp == null ? "—" : e.temp + " °C";
+  const claves = (e.claveActiva === undefined) ? "" :
+    `<div><small>Clave de sesión</small><b>${e.claveActiva ? "activa" : "sin clave"}</b></div>` +
+    `<div><small>Claves revocadas</small><b>${e.clavesRevocadas || 0}</b></div>`;
+  const motivo = e.alerta ? `<div class="aviso error">Alerta climática: ${esc(e.alertaMotivo || "sin motivo")}${e.bloqueoPorClima ? " (estación bloqueada)" : ""}</div>` : "";
+  $("detalle").innerHTML = `
+    <h2>Estación seleccionada</h2>
+    <div class="nombre">${esc(e.id)} · ${esc(e.ubicacion)}</div>
+    <div class="sub">${ETIQUETA[s]}${e.operario && e.operario !== "-" ? " · operario " + esc(e.operario) : ""}</div>
+    <div class="kv">
+      <div><small>Caudal</small><b>${e.caudal} L/min</b></div>
+      <div><small>Volumen</small><b>${e.volumen} L</b></div>
+      <div><small>Ciudad</small><b>${esc(e.ciudad || "—")}</b></div>
+      <div><small>Temperatura</small><b>${temp}${e.lluvia ? " · lluvia" : ""}</b></div>
+      ${claves}
+    </div>
+    ${motivo}
+    <h2 style="margin-top:12px">Órdenes de CENTRAL</h2>
+    <div class="botones">
+      <button data-acc="STOP" ${s === "REGANDO" ? "" : "disabled"}>Parar riego</button>
+      <button data-acc="BLOCK" ${s === "DESCONECTADA" ? "disabled" : ""}>Bloquear</button>
+      <button data-acc="ACTIVATE" ${s === "FUERA_DE_SERVICIO" ? "" : "disabled"}>Activar</button>
+    </div>
+    <h2 style="margin-top:12px">Alerta climática</h2>
+    <label for="motivo">Motivo</label>
+    <input id="motivo" placeholder="p. ej. helada: temperatura bajo 0 °C">
+    <div class="botones">
+      <button id="alertaOn">Activar alerta</button>
+      <button id="alertaOff" ${e.alerta ? "" : "disabled"}>Cancelar alerta</button>
+    </div>
+    <h2 style="margin-top:12px">Seguridad</h2>
+    <div class="botones"><button class="peligro" id="revocar">Revocar claves de la estación</button></div>
+    <div class="aviso" id="aviso"></div>`;
+  document.querySelectorAll("[data-acc]").forEach(b => b.onclick = () => ejecutar(() =>
+    api("POST", `/api/orden?accion=${b.dataset.acc}&ws=${encodeURIComponent(e.id)}`), "Orden " + b.dataset.acc + " enviada"));
+  $("alertaOn").onclick = () => ejecutar(() =>
+    api("PUT", `/api/estaciones/${encodeURIComponent(e.id)}/alerta`, { motivo: $("motivo").value.trim() || "alerta manual", ciudad: e.ciudad || "" }), "Alerta activada");
+  $("alertaOff").onclick = () => ejecutar(() => api("DELETE", `/api/estaciones/${encodeURIComponent(e.id)}/alerta`), "Alerta cancelada");
+  $("revocar").onclick = () => {
+    if (!confirm(`¿Revocar las claves de ${e.id}? La estación quedará bloqueada y tendrá que volver a autenticarse.`)) return;
+    ejecutar(() => api("POST", `/api/estaciones/${encodeURIComponent(e.id)}/restaurar-claves`, ""), "Claves revocadas");
+  };
+}
+
+async function ejecutar(accion, mensajeOk) {
+  const av = () => $("aviso");
+  try { await accion(); if (av()) { av().className = "aviso ok"; av().textContent = mensajeOk; } await refrescar(); }
+  catch (err) { if (av()) { av().className = "aviso error"; av().textContent = "No se pudo: " + err.message + (clave ? "" : " (falta la clave de la API)"); } }
+}
+
+function textoEvento(ev) {
+  if (typeof ev === "string") return { nivel: "", texto: ev };
+  const nivel = String(ev.nivel || ev.level || "").toUpperCase();
+  const partes = [ev.hora || ev.fecha || ev.ts || ev.timestamp, nivel, ev.origen || ev.modulo, ev.estacion || ev.id, ev.accion || ev.evento, ev.detalle || ev.mensaje || ev.texto]
+    .filter(x => x !== undefined && x !== null && x !== "");
+  return { nivel, texto: partes.length ? partes.join(" · ") : JSON.stringify(ev) };
+}
+
+async function cargarEventos() {
+  try {
+    let d = await api("GET", "/api/eventos");
+    if (d && !Array.isArray(d) && Array.isArray(d.eventos)) d = d.eventos;
+    if (!Array.isArray(d)) throw new Error("formato inesperado");
+    const ultimos = d.slice(-60).reverse().map(textoEvento);
+    $("eventos").innerHTML = ultimos.length ? ultimos.map(x => `<div class="e-${esc(x.nivel)}">${esc(x.texto)}</div>`).join("") : '<span class="vacio">Sin eventos todavía.</span>';
+  } catch (err) { $("eventos").innerHTML = '<span class="vacio">No se pudieron leer los eventos (' + esc(err.message) + ').</span>'; }
+}
+
+async function refrescar() {
+  try {
+    estaciones = await api("GET", "/api/estaciones");
+    $("conexion").className = "conexion ok"; $("conexion").lastChild.textContent = "Conectado a CENTRAL";
+    if (seleccion && !estaciones.some(e => e.id === seleccion)) seleccion = null;
+    if (!seleccion && estaciones.length) seleccion = estaciones[0].id;
+    dibujarChips(); dibujarRejilla();
+    const foco = document.activeElement && document.activeElement.id;
+    if (foco !== "motivo") dibujarDetalle();
+    cargarEventos();
+  } catch (err) {
+    $("conexion").className = "conexion mal"; $("conexion").lastChild.textContent = "Sin conexión: " + err.message;
+  }
+}
+
+refrescar(); setInterval(refrescar, 2000);
+</script>
+</body>
+</html>
