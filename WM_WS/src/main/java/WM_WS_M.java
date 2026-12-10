@@ -17,6 +17,8 @@ public class WM_WS_M {
     private Socket socketCentral;
     private InputStream inCentral;
     private OutputStream outCentral;
+    private String secreto;
+    private byte[] claveSesion;
     private boolean enAveria = true;
     private boolean averiaAvisada;
 
@@ -29,24 +31,43 @@ public class WM_WS_M {
     }
 
     /*
-    CENTRAL responde a cada mensaje antes de que el Monitor envíe el
-    siguiente. Trama se encarga del formato y de confirmar el intercambio.
+    Intercambia mensajes de CENTRAL respetando las tramas y el cifrado de sesión.
     */
     private String intercambiar(String mensaje) throws IOException {
-        Trama.enviar(inCentral, outCentral, mensaje);
+        String mensajeEnviado = mensaje;
+        if (claveSesion != null) {
+            mensajeEnviado = Cripto.cifrar(claveSesion, mensaje, id);
+        }
+
+        Trama.enviar(inCentral, outCentral, mensajeEnviado);
         String respuesta = Trama.recibir(inCentral, outCentral);
         if (respuesta == null) {
             throw new EOFException("Central ha cerrado la conexión");
+        }
+
+        if (claveSesion != null) {
+            if (respuesta.startsWith("REVOKED#")) {
+                throw new IOException("CENTRAL ha revocado la clave de sesión");
+            }
+            try {
+                respuesta = Cripto.descifrar(claveSesion, respuesta, id);
+            } catch (SecurityException e) {
+                throw new IOException("La respuesta de CENTRAL no se pudo descifrar", e);
+            }
         }
         return respuesta;
     }
 
     /*
-    Abre la conexión persistente con CENTRAL e inicia el protocolo de trama.
-    Comprueba si la estación existe y, si no está registrada, la da de alta
-    con su ubicación antes de volver a autenticarse.
+    Obtiene el secreto en Registry, responde al desafío de CENTRAL y registra
+    la estación de forma cifrada después de recibir la clave de sesión.
     */
     private boolean conectarCentral() {
+        secreto = RegistroWS.registrar(id, ubicacion);
+        if (secreto == null) {
+            return false;
+        }
+
         try {
             socketCentral = new Socket();
             socketCentral.connect(new InetSocketAddress(hostCentral, puertoCentral), 3000);
@@ -56,27 +77,51 @@ public class WM_WS_M {
             Trama.iniciar(inCentral, outCentral);
 
             String respuesta = intercambiar("AUTH#" + id);
-            if ("KO#estacion no registrada".equals(respuesta)) {
-                respuesta = intercambiar("REGISTER#" + id + "#" + ubicacion);
-                if (!"OK".equals(respuesta)) {
-                    System.out.println("Registro rechazado por CENTRAL: " + respuesta);
-                    cerrarCentral();
-                    return false;
-                }
-                respuesta = intercambiar("AUTH#" + id);
+            if (!respuesta.startsWith("CHALLENGE#")) {
+                System.out.println("CENTRAL no inició el desafío: " + respuesta);
+                cerrarCentral();
+                return false;
             }
 
-            if (!"OK".equals(respuesta)) {
+            String desafio = respuesta.substring("CHALLENGE#".length());
+            String prueba = Cripto.hmac(secreto, desafio);
+            respuesta = intercambiar("PROOF#" + id + "#" + prueba);
+            if (!respuesta.startsWith("OK#")) {
                 System.out.println("Autenticación rechazada por CENTRAL: " + respuesta);
                 cerrarCentral();
                 return false;
             }
 
+            String claveCifrada = respuesta.substring("OK#".length());
+            byte[] claveEnvoltorio = Cripto.claveEnvoltorio(secreto, desafio);
+            String claveEnBase64;
+            try {
+                claveEnBase64 = Cripto.descifrar(claveEnvoltorio, claveCifrada, id);
+                claveSesion = Cripto.deB64(claveEnBase64);
+            } catch (Exception e) {
+                System.out.println("CENTRAL envió una clave de sesión no válida: " + e.getMessage());
+                cerrarCentral();
+                return false;
+            }
+
+            if (claveSesion.length != 32) {
+                System.out.println("La clave de sesión recibida no tiene el tamaño esperado");
+                cerrarCentral();
+                return false;
+            }
+
+            respuesta = intercambiar("REGISTER#" + id + "#" + ubicacion);
+            if (!"OK".equals(respuesta)) {
+                System.out.println("CENTRAL rechazó el registro de la estación: " + respuesta);
+                cerrarCentral();
+                return false;
+            }
+
             averiaAvisada = false;
-            System.out.println("Monitor autenticado en CENTRAL: " + id);
+            System.out.println("Monitor autenticado y registrado en CENTRAL: " + id);
             return true;
         } catch (IOException e) {
-            System.out.println("No se pudo conectar con CENTRAL: " + e.getMessage());
+            System.out.println("No se pudo conectar o autenticar con CENTRAL: " + e.getMessage());
             cerrarCentral();
             return false;
         }
@@ -93,7 +138,12 @@ public class WM_WS_M {
         }
 
         if (enAveria != averiaAvisada) {
-            String mensaje = enAveria ? "FAULT#" + id : "RECOVER#" + id;
+            String mensaje;
+            if (enAveria) {
+                mensaje = "FAULT#" + id;
+            } else {
+                mensaje = "RECOVER#" + id;
+            }
             respuesta = intercambiar(mensaje);
             if (!"OK".equals(respuesta)) {
                 throw new IOException("CENTRAL rechazó " + mensaje + ": " + respuesta);
@@ -135,6 +185,7 @@ public class WM_WS_M {
         socketCentral = null;
         inCentral = null;
         outCentral = null;
+        claveSesion = null;
     }
 
     /*
@@ -168,7 +219,11 @@ public class WM_WS_M {
                 boolean averiaAnterior = enAveria;
                 enAveria = !respuesta.startsWith("OK");
                 if (averiaAnterior != enAveria) {
-                    System.out.println(enAveria ? "Avería/Fuga detectada en WS (" + respuesta + ")" : "Avería/Fuga resuelta en WS");
+                    if (enAveria) {
+                        System.out.println("Avería/Fuga detectada en WS (" + respuesta + ")");
+                    } else {
+                        System.out.println("Avería/Fuga resuelta en WS");
+                    }
                 }
                 mantenerCentralSeguro();
                 Thread.sleep(1000);

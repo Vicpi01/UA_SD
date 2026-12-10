@@ -39,8 +39,21 @@ for ($i = $Desde; $i -lt ($Desde + $Cantidad); $i++) {
     if ($Ubicacion -ne "") { $ubi = $Ubicacion } else { $ubi = $UBICACIONES[($i - 1) % $UBICACIONES.Count] }
 
     if ($Solo -ne "Engine") {
+        if ([string]::IsNullOrWhiteSpace($env:REGISTRY_URL)) {
+            Write-Host "Falta REGISTRY_URL en el archivo .env" -ForegroundColor Red
+            exit 1
+        }
+
+        $variableToken = "WS{0:D2}_ENROLL_TOKEN" -f $i
+        $tokenAlta = [Environment]::GetEnvironmentVariable($variableToken)
+        if ([string]::IsNullOrWhiteSpace($tokenAlta)) {
+            Write-Host "Falta $variableToken en el archivo .env" -ForegroundColor Red
+            exit 1
+        }
+        $env:WS_ENROLL_TOKEN = $tokenAlta
+        $carpetaSecretos = (Join-Path (Split-Path $PSScriptRoot -Parent) 'secrets').Replace('\', '/')
         # -p publica el puerto del Monitor hacia fuera del PC (necesario solo en modo repartido, no molesta en modo normal)
-        $cmd = "`$host.UI.RawUI.WindowTitle = 'MONITOR $id'; docker run --rm -it --name $mon --network $RED -p ${puerto}:${puerto} $IMG_WS WM_WS_M $puerto $CENTRAL_HOST $CENTRAL_PORT $id '$ubi'"
+        $cmd = "`$host.UI.RawUI.WindowTitle = 'MONITOR $id'; docker run --rm -it --name $mon --network $RED -p ${puerto}:${puerto} -v `"${carpetaSecretos}:/run/secrets:ro`" -e REGISTRY_URL -e WS_ENROLL_TOKEN -e REGISTRY_TRUSTSTORE_PATH -e REGISTRY_TRUSTSTORE_PASSWORD $IMG_WS WM_WS_M $puerto $CENTRAL_HOST $CENTRAL_PORT $id '$ubi'"
         Start-Process powershell -ArgumentList '-NoExit', '-Command', $cmd
         Write-Host "Monitor de $id lanzado ($mon, puerto $puerto, '$ubi')" -ForegroundColor Green
         Start-Sleep -Seconds 3

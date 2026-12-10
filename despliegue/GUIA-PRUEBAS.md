@@ -15,6 +15,19 @@
 - En el PC LAB 2, Monitor y Engine de una estación se ven por la red Docker `redws` (el Engine usa el nombre `monN` como host).
 - Un solo PC puede hacer de LAB 1 y LAB 2 a la vez (así ensayas en casa), pero **en la corrección tienen que ser dos equipos distintos**.
 
+## Configuración necesaria para Registry
+
+El Monitor necesita consultar WM_Registry antes de autenticarse en CENTRAL. En la raíz del proyecto crea `.env` desde `.env.example`; contiene la URL HTTPS y una clave de alta distinta para cada WS:
+
+```powershell
+Copy-Item .env.example .env
+```
+
+WM_Registry se construye y ejecuta desde su propio `WM_Registry/Dockerfile`, sin Docker Compose. En Railway, configura en el servicio las variables del keystore HTTPS, la base de datos, el token de servicio, el token de administración y los tokens de inscripción. El `.env` del PC de estaciones debe usar el mismo dominio HTTPS y los mismos tokens de inscripción.
+
+La URL local `https://host.docker.internal:8443` solo sirve si CENTRAL también puede acceder a ese Registry local. Para el montaje de esta guía, con CENTRAL en Railway, Registry también debe estar desplegado en Railway: usa su dominio HTTPS en el `.env` del PC de estaciones y en `REGISTRY_URL` de CENTRAL. Configura el mismo `REGISTRY_SERVICE_TOKEN` en CENTRAL y Registry, `AUTH_CRIPTO=true` en CENTRAL y los tokens `WS01_ENROLL_TOKEN`, `WS02_ENROLL_TOKEN`, etc. tanto en el `.env` de estaciones como en la lista `REGISTRY_ENROLLMENTS` de Registry. Para un certificado público, deja vacías las variables `REGISTRY_TRUSTSTORE_PATH` y `REGISTRY_TRUSTSTORE_PASSWORD`; solo copia el truststore si usas el certificado local autofirmado. Si lo generaste antes de este cambio, vuelve a generarlo para incluir el nombre `host.docker.internal`; el script no sobrescribe certificados existentes.
+
+En el PC de estaciones, el archivo `.env` debe estar en la carpeta raíz del proyecto, al mismo nivel que `despliegue`. La guía y el script leen de ahí los tokens `WS01_ENROLL_TOKEN`, `WS02_ENROLL_TOKEN`, etc. El script los pasa de uno en uno al Monitor correspondiente. No copies el `.env` a GitHub.
 ## 1. Archivos nuevos (carpeta `UA_SD\despliegue`)
 
 | Archivo | Para qué | Dónde se ejecuta |
@@ -49,7 +62,7 @@ Copia la carpeta dentro de `UA_SD`, haz `commit` y `push`. Es útil para la memo
    .\operario.ps1 -Id FO-02 -NuevaVentana
    ```
    Pasa las pruebas de la sección 4. Cuando acabes: `.\parar.ps1 todo`.
-4. Copia **toda** la carpeta `despliegue` (con `imagenes\*.tar`) a un pendrive. Lleva también el cargador del portátil por si acaso.
+4. Copia la carpeta `despliegue` (con `imagenes\*.tar`) y también `.env` a un pendrive; conserva `.env` en la raíz, junto a `despliegue`. Si usas un Registry local con certificado autofirmado, copia además `secrets\registry-truststore.p12`. Lleva también el cargador del portátil por si acaso.
 
 ## 3. En la universidad: puesta en marcha
 
@@ -64,7 +77,7 @@ Copia la carpeta dentro de `UA_SD`, haz `commit` y `push`. Es útil para la memo
 ```powershell
 .\estaciones.ps1 -Cantidad 3
 ```
-Cada Monitor debe decir `Monitor autenticado en CENTRAL: WS-0N` y el Engine `Conectado al Monitor`. En el panel de Railway las tres pasan a verde.
+Cada Monitor debe decir `Monitor autenticado y registrado en CENTRAL: WS-0N` y el Engine `Conectado al Monitor`. En el panel de Railway las tres pasan a verde.
 
 **PC LAB 1 – operarios** (una ventana por operario):
 ```powershell

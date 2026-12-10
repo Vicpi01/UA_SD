@@ -68,7 +68,7 @@ $argumentosGenerar = @(
     '-keypass', $Password,
     '-dname', 'CN=registry',
     '-validity', '365',
-    '-ext', 'SAN=dns:registry,dns:localhost,ip:127.0.0.1'
+    '-ext', 'SAN=dns:registry,dns:localhost,dns:host.docker.internal,ip:127.0.0.1'
 )
 Invoke-Keytool -Argumentos $argumentosGenerar
 
