@@ -18,6 +18,9 @@ public class WM_WS_E {
     private static final String DES = "org.apache.kafka.common.serialization.StringDeserializer";
 
     private volatile String id;
+    private volatile String secreto;
+    private volatile byte[] claveSesion;
+    private volatile long versionClave = -1;
     private String estado = "DISPONIBLE";
     private boolean riego;
     private int caudal;
@@ -28,11 +31,6 @@ public class WM_WS_E {
     private String operario = "-";
     private int segundosObjetivo;
     private int segundosTranscurridos;
-
-    // Clave de sesión (AES-256) que el Monitor recibe de CENTRAL y le entrega por KEY#. Con ella se cifran
-    // los mensajes de Kafka con CENTRAL (ws-estado y ws-ordenes). Mientras no la tenga, funciona en claro.
-    private volatile byte[] clave;
-    private volatile long pendienteDesde;   // instante en que hay un riego por recuperar esperando a la clave (0 = ninguno)
 
     private final String broker; // null = sin Kafka (modo local)
     private KafkaProducer<String, String> productor;
@@ -92,9 +90,7 @@ public class WM_WS_E {
         }
     }
 
-    // Se llama al recibir la clave (o tras 3 s sin ella): el FIN del riego interrumpido debe ir cifrado como todo lo demás.
     private void recuperarRiegoPendiente() {
-        pendienteDesde = 0;
         try {
             Path f = ficheroRiego();
             if (!Files.exists(f)) return;
@@ -179,7 +175,6 @@ public class WM_WS_E {
             if (id == null) {
                 return; // aún no conoce su ID (el Monitor no ha conectado)
             }
-            if (pendienteDesde != 0 && System.currentTimeMillis() - pendienteDesde > 3000) recuperarRiegoPendiente();
             String anterior = estado;
             recalcularEstado();
             if (!riego && !anterior.equals(estado)) mostrarEstado();   // p. ej. pasa a AVERIADA al caerse el Monitor
@@ -276,33 +271,90 @@ public class WM_WS_E {
         System.out.println("Petición enviada a CENTRAL como " + op + ". Esperando autorización...");
     }
 
-    private void publicar(String topic, String claveKafka, String valor) {
-        if (productor == null) return;
+    // El Engine comprueba el paquete del Monitor y actualiza la clave cuando cambia.
+    private void actualizarClaveSesion(String versionTexto, String desafio, String claveCifrada) throws IOException {
+        long versionRecibida;
         try {
-            byte[] k = clave;
-            // ws-estado y ws-ordenes van cifrados con la clave de sesión; fo-peticiones lo envían los operarios, sin cifrar.
-            if (k != null && topic.startsWith("ws-")) valor = Cripto.cifrar(k, valor, id);
-            productor.send(new ProducerRecord<>(topic, claveKafka, valor));
+            versionRecibida = Long.parseLong(versionTexto);
+        } catch (NumberFormatException e) {
+            throw new IOException("El Monitor envió una versión de clave no válida");
+        }
+
+        if (versionRecibida < versionClave) {
+            throw new IOException("El Monitor envió una clave de sesión antigua");
+        }
+        if (versionRecibida == versionClave && claveSesion != null) {
+            return;
+        }
+
+        try {
+            String version = Long.toString(versionRecibida);
+            byte[] claveEnvoltorio = Cripto.claveEnvoltorio(secreto, desafio + "#" + version);
+            String claveEnBase64 = Cripto.descifrar(claveEnvoltorio, claveCifrada, id + "#" + version);
+            byte[] claveNueva = Cripto.deB64(claveEnBase64);
+            if (claveNueva.length != 32) {
+                throw new IOException("La clave de sesión no tiene el tamaño esperado");
+            }
+            claveSesion = claveNueva;
+            versionClave = versionRecibida;
+        } catch (RuntimeException e) {
+            throw new IOException("No se pudo preparar o descifrar la clave de sesión", e);
+        }
+    }
+
+    // Descifra una orden de CENTRAL. Si coincide con una rotación, espera a recibir la nueva clave.
+    private String descifrarOrden(String idMensaje, String valorCifrado) {
+        if (idMensaje == null || !idMensaje.equals(id)) {
+            System.out.println("Kafka: se ignoró una orden dirigida a otra estación");
+            return null;
+        }
+
+        for (int intento = 0; intento < 5; intento++) {
+            byte[] claveActual = claveSesion;
+            if (claveActual != null) {
+                try {
+                    return Cripto.descifrar(claveActual, valorCifrado, id);
+                } catch (SecurityException e) {
+                    // Puede llegar justo cuando el Monitor está actualizando la clave del Engine.
+                }
+            }
+
+            try {
+                Thread.sleep(200);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+
+        System.out.println("Kafka: se descartó una orden que no se pudo descifrar");
+        return null;
+    }
+
+    // Cifra los estados de la WS antes de publicarlos en el topic de CENTRAL.
+    private void publicar(String topic, String clave, String valor) {
+        if (productor == null) {
+            return;
+        }
+
+        String valorPublicado = valor;
+        if (topic.equals("ws-estado")) {
+            byte[] claveActual = claveSesion;
+            if (claveActual == null) {
+                if (!sinMonitor) {
+                    System.out.println("Kafka: no se publicó el estado porque falta la clave de sesión");
+                }
+                return;
+            }
+            valorPublicado = Cripto.cifrar(claveActual, valor, id);
+        }
+
+        try {
+            productor.send(new ProducerRecord<>(topic, clave, valorPublicado));
         } catch (Exception e) {
             System.out.println("Imposible conectar con CENTRAL (Kafka): " + e.getMessage());
         }
     }
-
-    // El Monitor entrega la clave de sesión (Base64, 32 bytes). Puede cambiar si CENTRAL la revoca y se vuelve a autenticar.
-    private void recibirClave(String base64) {
-        try {
-            byte[] k = Cripto.deB64(base64.trim());
-            if (k.length != 32) { System.out.println("Clave de sesión recibida con tamaño no válido: se ignora"); return; }
-            boolean nueva = clave == null;
-            clave = k;
-            System.out.println(nueva ? "Clave de sesión recibida del Monitor: los mensajes con CENTRAL van cifrados"
-                                     : "Clave de sesión renovada por el Monitor");
-            if (pendienteDesde != 0) recuperarRiegoPendiente();
-        } catch (IllegalArgumentException e) {
-            System.out.println("Clave de sesión recibida no válida: se ignora");
-        }
-    }
-
     // Se llama una vez, cuando el Monitor le ha dado su ID.
     private void iniciarKafka() {
         if (broker == null || kafkaIniciado) return;
@@ -318,20 +370,14 @@ public class WM_WS_E {
         // Grupo propio y único en cada arranque: recibe todas las órdenes nuevas y no repite las antiguas.
         String grupo = "engine-" + id + "-" + System.currentTimeMillis();
 
-        Thread hiloOrdenes = new Thread(() -> escuchar("ws-ordenes", grupo, (claveKafka, valorRecibido) -> {
-            String valor = valorRecibido;
-            byte[] k = clave;
-            if (k != null) {                                   // con clave de sesión, las órdenes solo valen si llegan cifradas y auténticas
-                if (!id.equals(claveKafka)) return;            // la clave del mensaje es el id de la estación destinataria
-                try {
-                    valor = Cripto.descifrar(k, valorRecibido, id);
-                } catch (SecurityException e) {
-                    System.out.println("Orden descartada: no se pudo descifrar (" + e.getMessage() + ")");
-                    return;
+        Thread hiloOrdenes = new Thread(() -> escuchar("ws-ordenes", grupo, (clave, valor) -> {
+            String orden = descifrarOrden(clave, valor);
+            if (orden != null) {
+                String[] campos = orden.split("#");
+                if (campos.length >= 2 && campos[0].equals(id)) {
+                    ordenes.add(orden);
                 }
             }
-            String[] c = valor.split("#");
-            if (c.length >= 2 && c[0].equals(id)) ordenes.add(valor);
         }));
         hiloOrdenes.setDaemon(true);
         hiloOrdenes.start();
@@ -403,27 +449,44 @@ public class WM_WS_E {
                 if (identificacion == null || !identificacion.startsWith("ID#")) {
                     throw new IOException("Monitor rechazó la conexión: " + identificacion);
                 }
-                String[] campos = identificacion.split("#", 3);
+                String[] campos = identificacion.split("#", 6);
+                if (campos.length != 6) {
+                    throw new IOException("El Monitor no envió todos los datos de sesión");
+                }
+
                 engine.id = campos[1];
+                engine.claveSesion = null;
+                engine.versionClave = -1;
+                engine.secreto = RegistroWS.registrar(engine.id, campos[2]);
+                if (engine.secreto == null) {
+                    throw new IOException("El Engine no pudo obtener el secreto de Registry");
+                }
+                engine.actualizarClaveSesion(campos[3], campos[4], campos[5]);
                 engine.sinMonitor = false;
                 fallos = 0;
-                System.out.println("Conectado al Monitor: " + identificacion);
+                System.out.println("Conectado al Monitor: " + engine.id);
                 engine.iniciarKafka();
-                engine.pendienteDesde = System.currentTimeMillis();   // se recupera al llegar la clave (o a los 3 s)
+                engine.recuperarRiegoPendiente();
                 engine.recalcularEstado();
                 engine.mostrarEstado();
-
                 String mensaje;
                 while ((mensaje = in.readLine()) != null) {
                     if (mensaje.startsWith("SALUD#")) {
+                        String[] datosSalud = mensaje.split("#", 5);
+                        if (datosSalud.length != 5 || !datosSalud[1].equals(engine.id)) {
+                            throw new IOException("El Monitor envió una solicitud SALUD no válida");
+                        }
+                        engine.actualizarClaveSesion(datosSalud[2], datosSalud[3], datosSalud[4]);
                         out.println(engine.comprobarSalud());
-                    } else if (mensaje.startsWith("KEY#")) {
-                        engine.recibirClave(mensaje.substring("KEY#".length()));
                     }
                 }
+                engine.claveSesion = null;
+                engine.versionClave = -1;
                 engine.sinMonitor = true;
                 System.out.println("ESTACIÓN AVERIADA: el Monitor ha cerrado la conexión");
             } catch (IOException e) {
+                engine.claveSesion = null;
+                engine.versionClave = -1;
                 engine.sinMonitor = true;
                 fallos++;
                 // Se avisa al caer y luego cada 15 intentos, para no tapar las líneas del riego en curso.
