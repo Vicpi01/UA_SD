@@ -1,209 +1,141 @@
 import java.io.IOException;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.io.InputStream;
+import java.io.Reader;
 import java.net.URI;
-import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Properties;
 import java.util.function.Function;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManagerFactory;
 
 /*
-Origen de los secretos de las estaciones. Si REGISTRY_URL está configurada,
-CENTRAL consulta el secreto por HTTPS. Si no está configurada, se mantiene
-el modo de Release 1 con el fichero o la variable SECRETOS.
+Origen de los secretos de las estaciones. CENTRAL solo necesita saber "dado un id, ¿cuál es su secreto?".
+Ahora mismo se lee de un fichero (secretos.properties); cuando el Registry esté listo, solo hay que
+sustituir 'proveedor' por una función que lo consulte por HTTPS. El resto de CENTRAL no cambia.
+Formato del fichero, una línea por estación:   WS-01=<secreto en Base64>
+En Railway, donde no hay un fichero cómodo, se pueden dar en la variable de entorno SECRETOS:
+    SECRETOS=WS-01=<secreto>;WS-02=<secreto>;WS-03=<secreto>
+Si la estación está en la variable, se usa esa; si no, se busca en el fichero.
+
+Si está definida la variable REGISTRY_URL, los secretos se piden al Registry por HTTPS (GET /internal/secrets/{id}
+con la cabecera X-Token-Servicio) y NO se usa el modo anterior como alternativa si el Registry falla: así una
+credencial revocada deja de valer en cuanto el Registry la borra. Variables:
+    REGISTRY_URL                    https://dominio-del-registry   (sin /internal/secrets)
+    REGISTRY_SERVICE_TOKEN          el mismo token de servicio que tiene el Registry
+    REGISTRY_TRUSTSTORE_PATH        (opcional) truststore PKCS12 si el certificado es autofirmado
+    REGISTRY_TRUSTSTORE_PASSWORD    (opcional) su contraseña
 */
 public class Secretos {
     static final Path FICHERO = Path.of(System.getenv().getOrDefault("SECRETOS_PATH", "secretos.properties"));
-    static final String URL_REGISTRY = System.getenv().getOrDefault("REGISTRY_URL", "");
-    static final String TOKEN_SERVICIO = System.getenv().getOrDefault("REGISTRY_SERVICE_TOKEN", "");
 
-    // Permite cambiar la fuente del secreto sin cambiar el código de Autenticacion.
-    static volatile Function<String, String> proveedor = Secretos::consultarSegunConfiguracion;
+    static final String REGISTRY_URL = System.getenv("REGISTRY_URL");
+    static final boolean USA_REGISTRY = REGISTRY_URL != null && !REGISTRY_URL.isBlank();
+
+    // Registry si está configurado; si no, la variable SECRETOS o el fichero.
+    static volatile Function<String, String> proveedor = USA_REGISTRY ? Secretos::deRegistry : Secretos::deEntornoOFichero;
+
+    // El Registry no ha podido contestar (caído, certificado no confiable, token de servicio incorrecto...).
+    // Es distinto de "la estación no existe", que devuelve null.
+    static class RegistryNoDisponible extends RuntimeException {
+        RegistryNoDisponible(String motivo) { super(motivo); }
+    }
+
+    private static HttpClient cliente;
+
+    private static synchronized HttpClient cliente() throws Exception {
+        if (cliente == null) {
+            HttpClient.Builder b = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3));
+            String ruta = System.getenv("REGISTRY_TRUSTSTORE_PATH");
+            if (ruta != null && !ruta.isBlank()) {            // certificado autofirmado: confiar solo en ese
+                char[] clave = System.getenv().getOrDefault("REGISTRY_TRUSTSTORE_PASSWORD", "").toCharArray();
+                KeyStore ks = KeyStore.getInstance("PKCS12");
+                try (InputStream in = Files.newInputStream(Path.of(ruta))) { ks.load(in, clave); }
+                TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                tmf.init(ks);
+                SSLContext ctx = SSLContext.getInstance("TLS");
+                ctx.init(null, tmf.getTrustManagers(), null);
+                b.sslContext(ctx);
+            }
+            cliente = b.build();
+        }
+        return cliente;
+    }
+
+    // Pide el secreto de una estación al Registry. null = no existe (o revocada). Lanza RegistryNoDisponible si falla.
+    static String deRegistry(String id) {
+        if (!id.matches("[A-Za-z0-9_-]{1,48}")) return null;           // el mismo formato de id que acepta el Registry
+        try {
+            String base = REGISTRY_URL.endsWith("/") ? REGISTRY_URL.substring(0, REGISTRY_URL.length() - 1) : REGISTRY_URL;
+            HttpRequest peticion = HttpRequest.newBuilder(URI.create(base + "/internal/secrets/" + id))
+                    .timeout(Duration.ofSeconds(3))
+                    .header("X-Token-Servicio", System.getenv().getOrDefault("REGISTRY_SERVICE_TOKEN", ""))
+                    .GET().build();
+            HttpResponse<String> r = cliente().send(peticion, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (r.statusCode() == 404) return null;
+            if (r.statusCode() != 200) throw new RegistryNoDisponible("el Registry respondio " + r.statusCode());
+            Matcher m = Pattern.compile("\"secreto\"\\s*:\\s*\"([^\"]*)\"").matcher(r.body());
+            if (!m.find() || m.group(1).isBlank()) return null;
+            return m.group(1);
+        } catch (RegistryNoDisponible e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RegistryNoDisponible(e.getClass().getSimpleName() + ": " + e.getMessage());
+        }
+    }
 
     // Devuelve el secreto en Base64, o null si la estación no tiene credenciales.
-    static String de(String id) {
-        return proveedor.apply(id);
-    }
+    static String de(String id) { return proveedor.apply(id); }
 
-    // Cuando hay una URL, Registry es la fuente de credenciales. Si no, se conserva Release 1.
-    static String consultarSegunConfiguracion(String id) {
-        if (URL_REGISTRY.isBlank()) {
-            return deEntornoOFichero(id);
-        }
-        return consultarRegistry(id);
-    }
-
-    // Pide a Registry el secreto de una estación por una conexión HTTPS.
-    static String consultarRegistry(String id) {
-        if (!URL_REGISTRY.startsWith("https://")) {
-            System.out.println("REGISTRY_URL debe comenzar por https://");
-            return null;
-        }
-
-        if (TOKEN_SERVICIO.isBlank()) {
-            System.out.println("Falta configurar REGISTRY_SERVICE_TOKEN");
-            return null;
-        }
-
-        try {
-            String url = URL_REGISTRY;
-            if (url.endsWith("/")) {
-                url = url.substring(0, url.length() - 1);
-            }
-            String idCodificado = URLEncoder.encode(id, StandardCharsets.UTF_8);
-            URI direccion = URI.create(url + "/internal/secrets/" + idCodificado);
-
-            HttpRequest peticion = HttpRequest.newBuilder()
-                    .uri(direccion)
-                    .timeout(Duration.ofSeconds(5))
-                    .header("X-Token-Servicio", TOKEN_SERVICIO)
-                    .GET()
-                    .build();
-
-            HttpClient cliente = crearClienteRegistry();
-            HttpResponse<String> respuesta = cliente.send(peticion, HttpResponse.BodyHandlers.ofString());
-
-            if (respuesta.statusCode() != 200) {
-                System.out.println("Registry respondió HTTP " + respuesta.statusCode() + " al consultar " + id);
-                return null;
-            }
-
-            String secreto = leerCampoJSON(respuesta.body(), "secreto");
-            if (secreto == null || secreto.isBlank()) {
-                System.out.println("Registry no devolvió el secreto de " + id);
-                return null;
-            }
-            return secreto;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            System.out.println("Se interrumpió la consulta de Registry para " + id);
-            return null;
-        } catch (Exception e) {
-            System.out.println("No se pudo consultar Registry para " + id + ": " + e.getMessage());
-            return null;
-        }
-    }
-
-    // Si hay un truststore local, se usa para confiar en el certificado de Registry.
-    // En Railway, si el certificado es público, se utiliza la lista de certificados de Java.
-    static HttpClient crearClienteRegistry() throws Exception {
-        HttpClient.Builder constructor = HttpClient.newBuilder();
-        constructor.connectTimeout(Duration.ofSeconds(5));
-
-        String rutaTruststore = System.getenv().getOrDefault("REGISTRY_TRUSTSTORE_PATH", "");
-        if (!rutaTruststore.isBlank()) {
-            String password = System.getenv().getOrDefault("REGISTRY_TRUSTSTORE_PASSWORD", "");
-            if (password.isBlank()) {
-                throw new IllegalStateException("Falta configurar REGISTRY_TRUSTSTORE_PASSWORD");
-            }
-
-            KeyStore truststore = KeyStore.getInstance("PKCS12");
-            try (InputStream entrada = Files.newInputStream(Path.of(rutaTruststore))) {
-                truststore.load(entrada, password.toCharArray());
-            }
-
-            TrustManagerFactory gestores = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            gestores.init(truststore);
-            SSLContext contexto = SSLContext.getInstance("TLS");
-            contexto.init(null, gestores.getTrustManagers(), null);
-            constructor.sslContext(contexto);
-        }
-
-        return constructor.build();
-    }
-
-    // Busca el valor de un campo sencillo dentro del JSON que devuelve Registry.
-    static String leerCampoJSON(String json, String nombre) {
-        String etiqueta = "\"" + nombre + "\"";
-        int inicioCampo = json.indexOf(etiqueta);
-        if (inicioCampo == -1) {
-            return null;
-        }
-
-        int dosPuntos = json.indexOf(':', inicioCampo + etiqueta.length());
-        if (dosPuntos == -1) {
-            return null;
-        }
-
-        int primeraComilla = json.indexOf('"', dosPuntos + 1);
-        if (primeraComilla == -1) {
-            return null;
-        }
-
-        int ultimaComilla = json.indexOf('"', primeraComilla + 1);
-        if (ultimaComilla == -1) {
-            return null;
-        }
-
-        return json.substring(primeraComilla + 1, ultimaComilla);
-    }
-
-    // Mantiene la compatibilidad con Release 1 mientras no se configure Registry.
     static String deEntornoOFichero(String id) {
-        String secreto = deEntorno(id);
-        if (secreto != null) {
-            return secreto;
-        }
-        return deFichero(id);
+        String s = deEntorno(id);
+        return s != null ? s : deFichero(id);
     }
 
-    // Variable SECRETOS: pares id=secreto separados por punto y coma, coma o espacios.
+    // Variable de entorno SECRETOS: pares id=secreto separados por ; , o espacios. El '=' final del Base64 no estorba
+    // porque cada par se corta solo en el primer '='.
     static String deEntorno(String id) {
         String todo = System.getenv("SECRETOS");
-        if (todo == null || todo.isBlank()) {
-            return null;
-        }
-
+        if (todo == null || todo.isBlank()) return null;
         for (String par : todo.trim().split("[;,\\s]+")) {
-            int separador = par.indexOf('=');
-            if (separador > 0) {
-                String idDelPar = par.substring(0, separador).trim();
-                if (idDelPar.equals(id)) {
-                    return par.substring(separador + 1).trim();
-                }
-            }
+            int i = par.indexOf('=');
+            if (i > 0 && par.substring(0, i).trim().equals(id)) return par.substring(i + 1).trim();
         }
         return null;
     }
 
     // Se lee en cada consulta, así se pueden añadir estaciones sin reiniciar CENTRAL.
     static String deFichero(String id) {
-        if (!Files.exists(FICHERO)) {
-            return null;
-        }
-
-        try (Reader entrada = Files.newBufferedReader(FICHERO, StandardCharsets.UTF_8)) {
-            Properties propiedades = new Properties();
-            propiedades.load(entrada);
-            String secreto = propiedades.getProperty(id);
-            if (secreto == null || secreto.isBlank()) {
-                return null;
-            }
-            return secreto.trim();
+        if (!Files.exists(FICHERO)) return null;
+        try (Reader r = Files.newBufferedReader(FICHERO, StandardCharsets.UTF_8)) {
+            Properties p = new Properties();
+            p.load(r);
+            String s = p.getProperty(id);
+            return s == null || s.isBlank() ? null : s.trim();
         } catch (IOException e) {
             System.out.println("No se pudo leer " + FICHERO + ": " + e.getMessage());
             return null;
         }
     }
 
-    // Genera secretos nuevos: java Secretos.java WS-01 WS-02
+    // Genera secretos nuevos:   java Secretos.java WS-01 WS-02 WS-03
+    // Imprime las líneas listas para pegar en secretos.properties.
     public static void main(String[] ids) {
-        SecureRandom aleatorio = new SecureRandom();
+        SecureRandom rnd = new SecureRandom();
         for (String id : ids) {
-            byte[] secreto = new byte[32];
-            aleatorio.nextBytes(secreto);
-            System.out.println(id + "=" + Base64.getEncoder().encodeToString(secreto));
+            byte[] b = new byte[32];
+            rnd.nextBytes(b);
+            System.out.println(id + "=" + Base64.getEncoder().encodeToString(b));
         }
     }
 }

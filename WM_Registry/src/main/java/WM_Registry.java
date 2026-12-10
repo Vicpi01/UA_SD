@@ -22,6 +22,8 @@ import java.util.Base64;
 import java.util.concurrent.Executors;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
+import com.sun.net.httpserver.HttpServer;
+
 
 /**
  * Servicio pequeño que da de alta WaterStations por HTTPS y guarda sus
@@ -38,10 +40,16 @@ public class WM_Registry {
 
         int puerto = Integer.parseInt(System.getenv().getOrDefault("REGISTRY_PORT", "8443"));
 
-        // El servidor requiere certificado. No abre un listener HTTP sin cifrar.
-        SSLContext ssl = crearContextoTLS();
-        HttpsServer servidor = HttpsServer.create(new InetSocketAddress("0.0.0.0", puerto), 50);
-        servidor.setHttpsConfigurator(new HttpsConfigurator(ssl));
+        // Por defecto exige TLS. Solo con REGISTRY_TLS=false (detrás del proxy HTTPS de Railway) abre HTTP.
+        boolean tls = !"false".equalsIgnoreCase(System.getenv().getOrDefault("REGISTRY_TLS", "true"));
+        HttpServer servidor;
+        if (tls) {
+            HttpsServer https = HttpsServer.create(new InetSocketAddress("0.0.0.0", puerto), 50);
+            https.setHttpsConfigurator(new HttpsConfigurator(crearContextoTLS()));
+            servidor = https;
+        } else {
+            servidor = HttpServer.create(new InetSocketAddress("0.0.0.0", puerto), 50);
+        }
 
         servidor.createContext("/health", WM_Registry::estado);
         servidor.createContext("/api/stations/register", WM_Registry::registrar);
@@ -50,7 +58,7 @@ public class WM_Registry {
         servidor.setExecutor(Executors.newFixedThreadPool(8));
         servidor.start();
 
-        System.out.println("WM_Registry escuchando por HTTPS en el puerto " + puerto);
+        System.out.println("WM_Registry escuchando por " + (tls ? "HTTPS" : "HTTP") + " en el puerto " + puerto);
     }
 
     private static SSLContext crearContextoTLS() throws Exception {

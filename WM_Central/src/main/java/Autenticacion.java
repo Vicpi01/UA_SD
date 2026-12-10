@@ -28,6 +28,7 @@ public class Autenticacion {
     static class Sesion {
         String idPendiente;      // id que ha pedido autenticarse
         String desafio;          // desafío enviado y aún sin responder
+        String secretoPendiente; // secreto de esa estación, consultado una sola vez al recibir AUTH
         String id;               // id ya autenticado (null hasta entonces)
         byte[] clave;            // clave de sesión de esta conexión
         boolean autenticada;
@@ -138,12 +139,19 @@ public class Autenticacion {
         if (c.length != 2) return "KO#formato invalido";
         String id = c[1];
         if (s.autenticada) return "KO#ya autenticado";     // para reautenticarse hay que abrir otra conexión
-        String secreto = Secretos.de(id);
+        String secreto;
+        try {
+            secreto = Secretos.de(id);
+        } catch (Secretos.RegistryNoDisponible e) {
+            Auditoria.error("CENTRAL", id, ip, "REGISTRY_NO_DISPONIBLE", e.getMessage());
+            return "KO#registry no disponible";
+        }
         if (secreto == null) {
             Auditoria.aviso("WS", id, ip, "AUTH_FALLIDA", "estacion sin credenciales");
             return "KO#credenciales desconocidas";
         }
         s.idPendiente = id;
+        s.secretoPendiente = secreto;
         s.desafio = Cripto.aleatoriosB64(32);
         return "CHALLENGE#" + s.desafio;
     }
@@ -154,7 +162,8 @@ public class Autenticacion {
         String id = c[1];
         String desafio = s.desafio;
         s.desafio = null;                                   // cada desafío vale una sola vez
-        String secreto = Secretos.de(id);
+        String secreto = s.secretoPendiente;
+        s.secretoPendiente = null;
 
         if (secreto == null || !Cripto.iguales(Cripto.hmac(secreto, desafio), c[2])) {
             s.fallos++;
