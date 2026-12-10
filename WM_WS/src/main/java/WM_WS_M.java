@@ -19,6 +19,8 @@ public class WM_WS_M {
     private OutputStream outCentral;
     private String secreto;
     private byte[] claveSesion;
+    private long versionClave;
+    private String paqueteClaveEngine;
     private boolean enAveria = true;
     private boolean averiaAvisada;
 
@@ -110,6 +112,9 @@ public class WM_WS_M {
                 return false;
             }
 
+            versionClave++;
+            paqueteClaveEngine = crearPaqueteClaveEngine();
+
             respuesta = intercambiar("REGISTER#" + id + "#" + ubicacion);
             if (!"OK".equals(respuesta)) {
                 System.out.println("CENTRAL rechazó el registro de la estación: " + respuesta);
@@ -127,6 +132,13 @@ public class WM_WS_M {
         }
     }
 
+    private String crearPaqueteClaveEngine() {
+        String version = Long.toString(versionClave);
+        String desafio = Cripto.aB64(Cripto.aleatorios(32));
+        byte[] claveEnvoltorio = Cripto.claveEnvoltorio(secreto, desafio + "#" + version);
+        String claveCifrada = Cripto.cifrar(claveEnvoltorio, Cripto.aB64(claveSesion), id + "#" + version);
+        return version + "#" + desafio + "#" + claveCifrada;
+    }
     /*
     Envía un ping para que CENTRAL sepa que el Monitor sigue activo.
     Cuando cambia el estado de la estación, comunica la avería o recuperación.
@@ -186,6 +198,7 @@ public class WM_WS_M {
         inCentral = null;
         outCentral = null;
         claveSesion = null;
+        paqueteClaveEngine = null;
     }
 
     /*
@@ -206,12 +219,13 @@ public class WM_WS_M {
                 return;
             }
             identificado = true;
-            out.write(("ID#" + id + "#" + ubicacion + "\n").getBytes());
+            out.write(("ID#" + id + "#" + ubicacion + "#" + paqueteClaveEngine + "\n").getBytes());
             out.flush();
             System.out.println("Engine conectado a Monitor (" + id + ")");
 
             while (true) {
-                out.write(("SALUD#" + id + "\n").getBytes());
+                mantenerCentralSeguro();
+                out.write(("SALUD#" + id + "#" + paqueteClaveEngine + "\n").getBytes());
                 out.flush();
                 String respuesta = in.readLine();
                 if (respuesta == null) throw new IOException("El Engine cerró la conexión");
@@ -225,7 +239,6 @@ public class WM_WS_M {
                         System.out.println("Avería/Fuga resuelta en WS");
                     }
                 }
-                mantenerCentralSeguro();
                 Thread.sleep(1000);
             }
         } catch (SocketTimeoutException e) {

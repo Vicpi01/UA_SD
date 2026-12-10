@@ -12,7 +12,7 @@ import javax.net.ssl.TrustManagerFactory;
 import java.io.InputStream;
 
 /*
-Esta clase registra el Monitor en WM_Registry y devuelve el secreto de su WS.
+Esta clase registra un módulo de la WaterStation en WM_Registry y devuelve el secreto de su WS.
 La petición siempre usa HTTPS para que el token y el secreto no viajen en claro.
 */
 public class RegistroWS {
@@ -57,7 +57,7 @@ public class RegistroWS {
                 System.out.println("Registry no devolvió el secreto de " + id);
                 return null;
             }
-            System.out.println("WaterStation registrada en Registry: " + id);
+            System.out.println("Credencial recibida de Registry: " + id);
             return secreto;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

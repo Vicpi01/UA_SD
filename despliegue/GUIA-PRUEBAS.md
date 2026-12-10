@@ -27,7 +27,7 @@ WM_Registry se construye y ejecuta desde su propio `WM_Registry/Dockerfile`, sin
 
 La URL local `https://host.docker.internal:8443` solo sirve si CENTRAL también puede acceder a ese Registry local. Para el montaje de esta guía, con CENTRAL en Railway, Registry también debe estar desplegado en Railway: usa su dominio HTTPS en el `.env` del PC de estaciones y en `REGISTRY_URL` de CENTRAL. Configura el mismo `REGISTRY_SERVICE_TOKEN` en CENTRAL y Registry, `AUTH_CRIPTO=true` en CENTRAL y los tokens `WS01_ENROLL_TOKEN`, `WS02_ENROLL_TOKEN`, etc. tanto en el `.env` de estaciones como en la lista `REGISTRY_ENROLLMENTS` de Registry. Para un certificado público, deja vacías las variables `REGISTRY_TRUSTSTORE_PATH` y `REGISTRY_TRUSTSTORE_PASSWORD`; solo copia el truststore si usas el certificado local autofirmado. Si lo generaste antes de este cambio, vuelve a generarlo para incluir el nombre `host.docker.internal`; el script no sobrescribe certificados existentes.
 
-En el PC de estaciones, el archivo `.env` debe estar en la carpeta raíz del proyecto, al mismo nivel que `despliegue`. La guía y el script leen de ahí los tokens `WS01_ENROLL_TOKEN`, `WS02_ENROLL_TOKEN`, etc. El script los pasa de uno en uno al Monitor correspondiente. No copies el `.env` a GitHub.
+En el PC de estaciones, el archivo `.env` debe estar en la carpeta raíz del proyecto, al mismo nivel que `despliegue`. La guía y el script leen de ahí los tokens `WS01_ENROLL_TOKEN`, `WS02_ENROLL_TOKEN`, etc. El script pasa a cada Monitor y Engine el token de inscripción correspondiente a su estación. No copies el `.env` a GitHub.
 ## 1. Archivos nuevos (carpeta `UA_SD\despliegue`)
 
 | Archivo | Para qué | Dónde se ejecuta |

@@ -38,20 +38,20 @@ for ($i = $Desde; $i -lt ($Desde + $Cantidad); $i++) {
     $eng    = "eng$i"
     if ($Ubicacion -ne "") { $ubi = $Ubicacion } else { $ubi = $UBICACIONES[($i - 1) % $UBICACIONES.Count] }
 
-    if ($Solo -ne "Engine") {
-        if ([string]::IsNullOrWhiteSpace($env:REGISTRY_URL)) {
-            Write-Host "Falta REGISTRY_URL en el archivo .env" -ForegroundColor Red
-            exit 1
-        }
+    $variableToken = "WS{0:D2}_ENROLL_TOKEN" -f $i
+    $tokenAlta = [Environment]::GetEnvironmentVariable($variableToken)
+    if ([string]::IsNullOrWhiteSpace($env:REGISTRY_URL)) {
+        Write-Host "Falta REGISTRY_URL en el archivo .env" -ForegroundColor Red
+        exit 1
+    }
+    if ([string]::IsNullOrWhiteSpace($tokenAlta)) {
+        Write-Host "Falta $variableToken en el archivo .env" -ForegroundColor Red
+        exit 1
+    }
+    $env:WS_ENROLL_TOKEN = $tokenAlta
+    $carpetaSecretos = (Join-Path (Split-Path $PSScriptRoot -Parent) 'secrets').Replace('\', '/')
 
-        $variableToken = "WS{0:D2}_ENROLL_TOKEN" -f $i
-        $tokenAlta = [Environment]::GetEnvironmentVariable($variableToken)
-        if ([string]::IsNullOrWhiteSpace($tokenAlta)) {
-            Write-Host "Falta $variableToken en el archivo .env" -ForegroundColor Red
-            exit 1
-        }
-        $env:WS_ENROLL_TOKEN = $tokenAlta
-        $carpetaSecretos = (Join-Path (Split-Path $PSScriptRoot -Parent) 'secrets').Replace('\', '/')
+    if ($Solo -ne "Engine") {
         # -p publica el puerto del Monitor hacia fuera del PC (necesario solo en modo repartido, no molesta en modo normal)
         $cmd = "`$host.UI.RawUI.WindowTitle = 'MONITOR $id'; docker run --rm -it --name $mon --network $RED -p ${puerto}:${puerto} -v `"${carpetaSecretos}:/run/secrets:ro`" -e REGISTRY_URL -e WS_ENROLL_TOKEN -e REGISTRY_TRUSTSTORE_PATH -e REGISTRY_TRUSTSTORE_PASSWORD $IMG_WS WM_WS_M $puerto $CENTRAL_HOST $CENTRAL_PORT $id '$ubi'"
         Start-Process powershell -ArgumentList '-NoExit', '-Command', $cmd
@@ -67,7 +67,7 @@ for ($i = $Desde; $i -lt ($Desde + $Cantidad); $i++) {
             $opcionRed = ""
         }
         # -v wm-engN:/data = volumen donde el Engine guarda el riego en curso; sobrevive a un crash (docker kill / cerrar ventana)
-        $cmd = "`$host.UI.RawUI.WindowTitle = 'ENGINE $id'; docker run --rm -it --name $eng $opcionRed -v wm-${eng}:/data $IMG_WS WM_WS_E $KAFKA_BROKER $destino $puerto"
+        $cmd = "`$host.UI.RawUI.WindowTitle = 'ENGINE $id'; docker run --rm -it --name $eng $opcionRed -v wm-${eng}:/data -v `"${carpetaSecretos}:/run/secrets:ro`" -e REGISTRY_URL -e WS_ENROLL_TOKEN -e REGISTRY_TRUSTSTORE_PATH -e REGISTRY_TRUSTSTORE_PASSWORD $IMG_WS WM_WS_E $KAFKA_BROKER $destino $puerto"
         Start-Process powershell -ArgumentList '-NoExit', '-Command', $cmd
         Write-Host "Engine de $id lanzado ($eng -> ${destino}:${puerto})" -ForegroundColor Green
         Start-Sleep -Seconds 2
