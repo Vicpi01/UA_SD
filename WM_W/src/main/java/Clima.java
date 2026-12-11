@@ -1,2 +1,2 @@
-// Lectura del clima de una ciudad: temperatura en grados Celsius y si está lloviendo.
+// Datos del clima.
 record Clima(double temp, boolean lluvia) { }
