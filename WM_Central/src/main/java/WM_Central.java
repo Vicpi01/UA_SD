@@ -366,6 +366,8 @@ public class WM_Central {
         if (c[1].equals("RIEGO") && c.length == 5) {            // idWS#RIEGO#caudal#volumen#idFO
             if (!e.estado.equals("REGANDO")) {
                 System.out.println("Ignorado: " + e.id + " no está regando (" + e.estado + ")");
+                // Riego huérfano (p. ej. CENTRAL se reinició): se ordena parar a la estación.
+                enviarKafka("ws-ordenes", e.id, e.id + "#STOP");
                 return;
             }
             e.caudal = Double.parseDouble(c[2]);
