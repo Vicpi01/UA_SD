@@ -192,12 +192,25 @@ function dibujarDetalle() {
     if (!confirm(`¿Revocar las claves de ${e.id}? La estación quedará bloqueada y tendrá que volver a autenticarse.`)) return;
     ejecutar(() => api("POST", `/api/estaciones/${encodeURIComponent(e.id)}/restaurar-claves`, ""), "Claves revocadas");
   };
+  mostrarAviso();
+}
+
+// El aviso se recuerda 8 s para que sobreviva al redibujado que hace el panel cada 2 s
+let ultimoAviso = { txt: "", cls: "aviso", hasta: 0 };
+function mostrarAviso() {
+  const a = $("aviso");
+  if (a && ultimoAviso.txt && Date.now() < ultimoAviso.hasta) { a.className = ultimoAviso.cls; a.textContent = ultimoAviso.txt; }
 }
 
 async function ejecutar(accion, mensajeOk) {
-  const av = () => $("aviso");
-  try { await accion(); if (av()) { av().className = "aviso ok"; av().textContent = mensajeOk; } await refrescar(); }
-  catch (err) { if (av()) { av().className = "aviso error"; av().textContent = "No se pudo: " + err.message + (clave ? "" : " (falta la clave de la API)"); } }
+  try {
+    await accion();
+    ultimoAviso = { txt: mensajeOk, cls: "aviso ok", hasta: Date.now() + 8000 };
+    await refrescar();
+  } catch (err) {
+    ultimoAviso = { txt: "No se pudo: " + err.message + (clave ? "" : " (falta la clave de la API)"), cls: "aviso error", hasta: Date.now() + 8000 };
+  }
+  mostrarAviso();
 }
 
 function textoEvento(ev) {
