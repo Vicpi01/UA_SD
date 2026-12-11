@@ -59,7 +59,7 @@ for ($i = $Desde; $i -lt ($Desde + $Cantidad); $i++) {
 
     if ($Solo -ne "Engine") {
         # -p publica el puerto del Monitor hacia fuera del PC (necesario solo en modo repartido, no molesta en modo normal)
-        $cmd = "`$host.UI.RawUI.WindowTitle = 'MONITOR $id'; docker run --rm -it --name $mon --network $RED -p ${puerto}:${puerto} $montajeSecretos -e REGISTRY_URL -e WS_ENROLL_TOKEN -e REGISTRY_TRUSTSTORE_PATH -e REGISTRY_TRUSTSTORE_PASSWORD $IMG_WS WM_WS_M $puerto $CENTRAL_HOST $CENTRAL_PORT $id '$ubi'"
+        $cmd = "`$host.UI.RawUI.WindowTitle = 'MONITOR $id'; docker run --rm -it --name $mon --network $RED -p ${puerto}:${puerto} $montajeSecretos -e REGISTRY_URL -e WS_ENROLL_TOKEN -e REGISTRY_TRUSTSTORE_PATH -e REGISTRY_TRUSTSTORE_PASSWORD -e WS_INICIO_MANUAL $IMG_WS WM_WS_M $puerto $CENTRAL_HOST $CENTRAL_PORT $id '$ubi'"
         Start-Process powershell -ArgumentList '-NoExit', '-Command', $cmd
         Write-Host "Monitor de $id lanzado ($mon, puerto $puerto, '$ubi')" -ForegroundColor Green
         Start-Sleep -Seconds 3

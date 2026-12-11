@@ -24,6 +24,12 @@ public class WM_WS_M {
     private boolean enAveria = true;
     private boolean averiaAvisada;
 
+    // Menú de consola: la opción 1 pide registrarse en WM_Registry y autenticarse de nuevo en CENTRAL.
+    // Con WS_INICIO_MANUAL=true el Monitor no se registra al arrancar: espera a que se elija la opción 1.
+    private volatile boolean reautenticarSolicitado;
+    private volatile boolean conectado;
+    private final boolean inicioManual = "true".equalsIgnoreCase(System.getenv().getOrDefault("WS_INICIO_MANUAL", "false"));
+
     WM_WS_M(String id, String ubicacion, int puertoMonitor, String hostCentral, int puertoCentral) {
         this.id = id;
         this.ubicacion = ubicacion;
@@ -123,6 +129,7 @@ public class WM_WS_M {
             }
 
             averiaAvisada = false;
+            conectado = true;
             System.out.println("Monitor autenticado y registrado en CENTRAL: " + id);
             return true;
         } catch (IOException e) {
@@ -170,15 +177,78 @@ public class WM_WS_M {
     se cae o se reinicia, permitiendo llamarlo tanto esperando al Engine como dentro del bucle de salud.
     */
     private void mantenerCentralSeguro() throws InterruptedException {
+        if (reautenticarSolicitado) {
+            reautenticarSolicitado = false;
+            System.out.println("Menú: se registra de nuevo en WM_Registry y se autentica en CENTRAL...");
+            cerrarCentral();
+            reconectar(false);
+            return;
+        }
         try {
             mantenerCentral();
         } catch (IOException e) {
             System.out.println("Conexión con CENTRAL perdida: " + e.getMessage());
             cerrarCentral();
-            while (!conectarCentral()) {
-                Thread.sleep(5000);
-            }
+            reconectar(inicioManual);
         }
+    }
+
+    /*
+    Vuelve a conectar con CENTRAL (pidiendo antes el secreto a WM_Registry). En modo manual espera
+    primero a que se elija la opción 1 del menú; en modo normal reintenta cada 5 segundos.
+    */
+    private void reconectar(boolean esperarMenu) throws InterruptedException {
+        if (esperarMenu) {
+            System.out.println("Elige la opción 1 del menú para registrarte en WM_Registry y autenticarte de nuevo.");
+            while (!reautenticarSolicitado) {
+                Thread.sleep(300);
+            }
+            reautenticarSolicitado = false;
+        }
+        while (!conectarCentral()) {
+            Thread.sleep(5000);
+        }
+    }
+
+    // ---------- Menú de consola ----------
+
+    private void mostrarMenu() {
+        System.out.println("===== MENÚ DEL MONITOR " + id + " =====");
+        System.out.println(" 1) Registrarse en WM_Registry y autenticarse en CENTRAL");
+        System.out.println("    (credenciales por HTTPS; sirve para registrarse y para volver a autenticarse tras una revocación de claves)");
+        System.out.println(" 2) Ver estado");
+        System.out.println(" 3) Mostrar este menú");
+    }
+
+    private void mostrarEstado() {
+        String clave = claveSesion != null ? "activa (versión " + versionClave + ")" : "sin clave";
+        System.out.println("Estado de " + id + " (" + ubicacion + "): CENTRAL " + (conectado ? "conectado y autenticado" : "sin conexión")
+                + " | clave de sesión: " + clave + " | estación: " + (enAveria ? "averiada o con fuga" : "OK"));
+    }
+
+    private void iniciarMenu() {
+        Thread hilo = new Thread(() -> {
+            mostrarMenu();
+            try {
+                BufferedReader teclado = new BufferedReader(new InputStreamReader(System.in));
+                String linea;
+                while ((linea = teclado.readLine()) != null) {
+                    switch (linea.trim()) {
+                        case "1" -> {
+                            reautenticarSolicitado = true;
+                            System.out.println("Solicitado: se registrará en WM_Registry y se autenticará en CENTRAL.");
+                        }
+                        case "2" -> mostrarEstado();
+                        case "3", "" -> mostrarMenu();
+                        default -> System.out.println("Opción no válida. Escribe 3 para ver el menú.");
+                    }
+                }
+            } catch (IOException ignored) {
+                // sin consola: el Monitor sigue funcionando sin menú
+            }
+        });
+        hilo.setDaemon(true);
+        hilo.start();
     }
 
     /*
@@ -199,6 +269,7 @@ public class WM_WS_M {
         outCentral = null;
         claveSesion = null;
         paqueteClaveEngine = null;
+        conectado = false;
     }
 
     /*
@@ -294,9 +365,18 @@ public class WM_WS_M {
         try {
             String ubicacion = String.join(" ", Arrays.copyOfRange(args, 4, args.length));
             WM_WS_M monitor = new WM_WS_M(args[3], ubicacion, Integer.parseInt(args[0]), args[1], Integer.parseInt(args[2]));
+            monitor.iniciarMenu();
+            if (monitor.inicioManual) {
+                System.out.println("Modo manual: elige la opción 1 del menú para registrarte en WM_Registry y autenticarte en CENTRAL.");
+                while (!monitor.reautenticarSolicitado) {
+                    Thread.sleep(300);
+                }
+                monitor.reautenticarSolicitado = false;
+            }
             while (!monitor.conectarCentral()) {
                 Thread.sleep(5000);
             }
+            monitor.reautenticarSolicitado = false;
             monitor.ejecutar();
         } catch (NumberFormatException e) {
             System.out.println("Los puertos deben ser números");
