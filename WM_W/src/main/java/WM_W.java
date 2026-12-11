@@ -10,7 +10,33 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
-// Control del clima de las estaciones.
+/*
+WM_W: módulo del clima. Cada cierto tiempo consulta el clima de la ciudad de cada estación, se lo cuenta a CENTRAL
+por su API REST y, si hay peligro (helada o lluvia), le pide que active una alerta.
+
+  - Helada: temperatura por debajo de UMBRAL_HELADA (por defecto 0 °C).
+  - Lluvia: el proveedor indica precipitación.
+
+CENTRAL decide qué hacer con la alerta: una estación libre se bloquea al momento; una que está regando termina el
+riego y después se bloquea. Cuando el peligro pasa, WM_W cancela SOLO las alertas que él mismo creó (su motivo
+empieza por "CLIMA: "), de modo que nunca desbloquea una estación bloqueada a mano por un operario.
+
+Las ciudades se pueden cambiar EN CALIENTE, sin reiniciar nada:
+  - Menú de consola:  "WS-01 Madrid" (asigna Madrid a WS-01), "todas Oslo", "ver", "ayuda".
+  - Fichero (CIUDADES_FICHERO, por defecto ciudades.txt): líneas "WS-01=Madrid". Se vuelve a leer cuando cambia.
+Al cambiar una ciudad, en el siguiente ciclo (4 s) se recalcula el clima de esa estación y se activa o cancela la alerta.
+
+Variables de entorno (todas opcionales salvo OPENWEATHER_KEY y, para escribir, API_KEY):
+  OPENWEATHER_KEY   clave gratuita de OpenWeather (Current weather data). Sin ella se usa Open-Meteo, solo para pruebas.
+  CENTRAL_API_URL   dirección de CENTRAL (por defecto http://localhost:8080; también el primer argumento)
+  API_KEY           clave de la API de CENTRAL (cabecera X-API-Key)
+  CIUDADES          ciudad inicial de cada estación:  WS-01=Alicante;WS-02=Madrid
+  CIUDADES_FICHERO  fichero de ciudades que se relee al cambiar (por defecto ciudades.txt)
+  CIUDAD_DEFECTO    ciudad para las estaciones sin asignar (por defecto Alicante)
+  INTERVALO_S       segundos entre consultas (por defecto 4, como pide el enunciado)
+  UMBRAL_HELADA     temperatura (°C) por debajo de la cual hay alerta (por defecto 0)
+Argumento opcional: --una-vez  (hace un solo ciclo y termina; útil para probar)
+*/
 public class WM_W {
     static final String PREFIJO_MOTIVO = "CLIMA: ";
     private static final DateTimeFormatter HORA = DateTimeFormatter.ofPattern("HH:mm:ss");
@@ -34,7 +60,7 @@ public class WM_W {
 
     void usarFichero(Path f) { this.ficheroCiudades = f; }
 
-    // Lee el fichero si ha cambiado.
+    // Relee el fichero de ciudades solo si ha cambiado desde la última vez.
     void recargarFichero() {
         if (ficheroCiudades == null || !Files.isRegularFile(ficheroCiudades)) return;
         try {
@@ -42,7 +68,6 @@ public class WM_W {
             if (marca == ficheroVisto) return;
             ficheroVisto = marca;
             Map<String, String> leidas = leerCiudades(String.join(";", Files.readAllLines(ficheroCiudades, StandardCharsets.UTF_8)));
-            ciudades.clear();
             ciudades.putAll(leidas);
             log("fichero " + ficheroCiudades + " leído: " + leidas);
         } catch (IOException e) {
@@ -50,7 +75,7 @@ public class WM_W {
         }
     }
 
-    // Menú para cambiar las ciudades.
+    // Menú de consola: permite cambiar la ciudad de una estación sin reiniciar nada.
     void menu(String linea) {
         String l = linea.trim();
         if (l.isEmpty()) return;
@@ -75,7 +100,7 @@ public class WM_W {
                 + "            ayuda             esta ayuda");
     }
 
-    // Devuelve el motivo de la alerta.
+    // Devuelve el motivo de la alerta, o null si el clima no es peligroso.
     String peligro(Clima c) {
         if (c.temp() < umbralHelada) return PREFIJO_MOTIVO + "temperatura " + c.temp() + " C";
         if (c.lluvia()) return PREFIJO_MOTIVO + "lluvia";
@@ -86,7 +111,7 @@ public class WM_W {
         return ciudades.getOrDefault(idEstacion, ciudadDefecto);
     }
 
-    // Revisa todas las estaciones.
+    // Un ciclo completo. Devuelve cuántas llamadas a la API ha hecho con éxito (para las pruebas).
     int ciclo() {
         recargarFichero();
         int hechas = 0;
@@ -137,7 +162,7 @@ public class WM_W {
         return hechas;
     }
 
-    // Devuelve el mensaje del error.
+    // Algunos errores de red (por ejemplo ConnectException) no traen mensaje: se muestra al menos su tipo.
     static String motivo(Exception e) {
         return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
     }

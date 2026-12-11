@@ -3,11 +3,14 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
-// Lee el JSON que devuelve CENTRAL.
+/*
+Lector mínimo de JSON para las respuestas de la API de CENTRAL (arrays de objetos planos).
+Se evita usar una librería para no añadir dependencias al proyecto.
+*/
 final class Json {
     private Json() { }
 
-    // Separa los objetos del array.
+    // Separa un array JSON en el texto de cada objeto de primer nivel.
     static List<String> objetos(String array) {
         List<String> lista = new ArrayList<>();
         int profundidad = 0, inicio = -1;
@@ -27,7 +30,7 @@ final class Json {
         return lista;
     }
 
-    // Lee los campos de un objeto.
+    // Convierte un objeto plano en clave -> valor (texto). null y los valores anidados se guardan como null.
     static Map<String, String> plano(String objeto) {
         Map<String, String> mapa = new HashMap<>();
         int i = objeto.indexOf('{') + 1;
@@ -67,7 +70,7 @@ final class Json {
         return i;
     }
 
-    // Lee una cadena JSON.
+    // Lee un texto JSON que empieza en i (comilla) y deja en fin[0] la posición siguiente a la comilla de cierre.
     private static String leerTexto(String s, int i, int[] fin) {
         StringBuilder sb = new StringBuilder();
         int j = i + 1;
@@ -94,7 +97,7 @@ final class Json {
         return sb.toString();
     }
 
-    // Salta un objeto o un array.
+    // Salta un valor anidado ({...} o [...]) y devuelve la posición siguiente.
     private static int cerrar(String s, int i) {
         int profundidad = 0;
         boolean enTexto = false, escapado = false;

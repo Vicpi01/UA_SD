@@ -12,7 +12,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-// Proveedor de clima para pruebas.
+/*
+Clima desde Open-Meteo (gratuito, sin clave de API).
+1) Convierte el nombre de la ciudad en coordenadas (se guardan para no repetir la consulta).
+2) Pide la temperatura actual y la precipitación actual de esas coordenadas.
+*/
 final class ClimaOpenMeteo implements ProveedorClima {
     private static final Pattern LATITUD = Pattern.compile("\"latitude\"\\s*:\\s*(-?[0-9.]+)");
     private static final Pattern LONGITUD = Pattern.compile("\"longitude\"\\s*:\\s*(-?[0-9.]+)");

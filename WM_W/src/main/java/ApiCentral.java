@@ -11,7 +11,9 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-// Cliente HTTP de CENTRAL.
+/*
+Cliente de la API REST de CENTRAL. Las lecturas son libres; las escrituras llevan la cabecera X-API-Key.
+*/
 final class ApiCentral {
     private final HttpClient cliente = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     private final String base;
@@ -22,7 +24,7 @@ final class ApiCentral {
         this.clave = clave;
     }
 
-    // Lee las estaciones.
+    // GET /api/estaciones -> una lista con los datos de cada estación (id, ubicacion, estado, alerta, alertaMotivo...)
     List<Map<String, String>> estaciones() throws IOException {
         String cuerpo = enviar("GET", "/api/estaciones", null);
         List<Map<String, String>> lista = new ArrayList<>();
@@ -30,18 +32,18 @@ final class ApiCentral {
         return lista;
     }
 
-    // Actualiza el clima de una estación.
+    // PUT /api/estaciones/{id}/clima: solo se muestra en el panel, no cambia el estado de la estación.
     void clima(String id, String ciudad, Clima c) throws IOException {
         enviar("PUT", ruta(id, "clima"), String.format(Locale.US,
                 "{\"ciudad\":\"%s\",\"temp\":%.1f,\"lluvia\":%b}", Json.escapar(ciudad), c.temp(), c.lluvia()));
     }
 
-    // Activa la alerta de una estación.
+    // PUT /api/estaciones/{id}/alerta: CENTRAL decide cómo reaccionar según el estado de la estación.
     void activarAlerta(String id, String motivo, String ciudad) throws IOException {
         enviar("PUT", ruta(id, "alerta"), "{\"motivo\":\"" + Json.escapar(motivo) + "\",\"ciudad\":\"" + Json.escapar(ciudad) + "\"}");
     }
 
-    // Cancela la alerta de una estación.
+    // DELETE /api/estaciones/{id}/alerta: CENTRAL reactiva solo las estaciones bloqueadas por clima.
     void cancelarAlerta(String id) throws IOException {
         enviar("DELETE", ruta(id, "alerta"), null);
     }
