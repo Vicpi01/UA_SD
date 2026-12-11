@@ -91,6 +91,7 @@ public class WM_WS_E {
     }
 
     private void recuperarRiegoPendiente() {
+        if (riego) return;   // hay un riego en marcha en memoria: el fichero no es de una caída
         try {
             Path f = ficheroRiego();
             if (!Files.exists(f)) return;
@@ -180,6 +181,16 @@ public class WM_WS_E {
             if (!riego && !anterior.equals(estado)) mostrarEstado();   // p. ej. pasa a AVERIADA al caerse el Monitor
             procesarComandos();
             procesarOrdenes();
+            if (riego && sinMonitor) {
+                // Sin Monitor no hay clave de sesión: CENTRAL ya no puede mandar órdenes (ni un STOP) a esta estación.
+                // Por seguridad se detiene el riego; el estado guardado en disco se envía a CENTRAL al reconectar.
+                riego = false;
+                caudal = 0;
+                operario = "-";
+                System.out.println("Riego detenido: la estación perdió la conexión con el Monitor (se informará a CENTRAL al reconectar).");
+                recalcularEstado();
+                mostrarEstado();
+            }
             if (riego) {
                 segundosTranscurridos++;
                 volumen += caudal / 60.0;
