@@ -1,275 +1,229 @@
+import java.io.BufferedReader;
 import java.io.IOException;
-import java.net.URI;
-import java.net.URLEncoder;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
+import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.time.Duration;
-import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
-import java.util.Locale;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.concurrent.ConcurrentHashMap;
 
 /*
-WM_W consulta OpenWeather y comunica el tiempo a CENTRAL usando su API REST.
-La variable CIUDADES relaciona cada estación con la ciudad que debe consultar.
+WM_W: módulo del clima. Cada cierto tiempo consulta el clima de la ciudad de cada estación, se lo cuenta a CENTRAL
+por su API REST y, si hay peligro (helada o lluvia), le pide que active una alerta.
+
+  - Helada: temperatura por debajo de UMBRAL_HELADA (por defecto 0 °C).
+  - Lluvia: el proveedor indica precipitación.
+
+CENTRAL decide qué hacer con la alerta: una estación libre se bloquea al momento; una que está regando termina el
+riego y después se bloquea. Cuando el peligro pasa, WM_W cancela SOLO las alertas que él mismo creó (su motivo
+empieza por "CLIMA: "), de modo que nunca desbloquea una estación bloqueada a mano por un operario.
+
+Las ciudades se pueden cambiar EN CALIENTE, sin reiniciar nada:
+  - Menú de consola:  "WS-01 Madrid" (asigna Madrid a WS-01), "todas Oslo", "ver", "ayuda".
+  - Fichero (CIUDADES_FICHERO, por defecto ciudades.txt): líneas "WS-01=Madrid". Se vuelve a leer cuando cambia.
+Al cambiar una ciudad, en el siguiente ciclo (4 s) se recalcula el clima de esa estación y se activa o cancela la alerta.
+
+Variables de entorno (todas opcionales salvo OPENWEATHER_KEY y, para escribir, API_KEY):
+  OPENWEATHER_KEY   clave gratuita de OpenWeather (Current weather data). Sin ella se usa Open-Meteo, solo para pruebas.
+  CENTRAL_API_URL   dirección de CENTRAL (por defecto http://localhost:8080; también el primer argumento)
+  API_KEY           clave de la API de CENTRAL (cabecera X-API-Key)
+  CIUDADES          ciudad inicial de cada estación:  WS-01=Alicante;WS-02=Madrid
+  CIUDADES_FICHERO  fichero de ciudades que se relee al cambiar (por defecto ciudades.txt)
+  CIUDAD_DEFECTO    ciudad para las estaciones sin asignar (por defecto Alicante)
+  INTERVALO_S       segundos entre consultas (por defecto 4, como pide el enunciado)
+  UMBRAL_HELADA     temperatura (°C) por debajo de la cual hay alerta (por defecto 0)
+Argumento opcional: --una-vez  (hace un solo ciclo y termina; útil para probar)
 */
 public class WM_W {
-    private static final HttpClient CLIENTE = HttpClient.newHttpClient();
-    private static String URL_CENTRAL;
-    private static String CLAVE_API_CENTRAL;
-    private static String CLAVE_OPENWEATHER;
-    private static int INTERVALO_SEGUNDOS;
-    private static double TEMPERATURA_MINIMA;
-    private static double TEMPERATURA_MAXIMA;
-    private static Map<String, String> CIUDADES_POR_ESTACION;
+    static final String PREFIJO_MOTIVO = "CLIMA: ";
+    private static final DateTimeFormatter HORA = DateTimeFormatter.ofPattern("HH:mm:ss");
 
-    static class Clima {
-        final String ciudad;
-        final String descripcion;
-        final double temperatura;
-        final boolean lluvia;
+    private final ApiCentral api;
+    private final ProveedorClima proveedor;
+    private final Map<String, String> ciudades;
+    private final double umbralHelada;
 
-        Clima(String ciudad, String descripcion, double temperatura, boolean lluvia) {
-            this.ciudad = ciudad;
-            this.descripcion = descripcion;
-            this.temperatura = temperatura;
-            this.lluvia = lluvia;
-        }
+    private volatile String ciudadDefecto;
+    private Path ficheroCiudades;
+    private long ficheroVisto = -1;
+
+    WM_W(ApiCentral api, ProveedorClima proveedor, Map<String, String> ciudades, String ciudadDefecto, double umbralHelada) {
+        this.api = api;
+        this.proveedor = proveedor;
+        this.ciudades = new ConcurrentHashMap<>(ciudades);   // se modifica desde el menú mientras corre el ciclo
+        this.ciudadDefecto = ciudadDefecto;
+        this.umbralHelada = umbralHelada;
     }
 
-    public static void main(String[] args) {
+    void usarFichero(Path f) { this.ficheroCiudades = f; }
+
+    // Relee el fichero de ciudades solo si ha cambiado desde la última vez.
+    void recargarFichero() {
+        if (ficheroCiudades == null || !Files.isRegularFile(ficheroCiudades)) return;
         try {
-            cargarConfiguracion();
-            System.out.println("WM_W iniciado para " + CIUDADES_POR_ESTACION.size() + " estaciones");
-            while (true) {
-                actualizarTodasLasCiudades();
-                Thread.sleep(INTERVALO_SEGUNDOS * 1000L);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            System.out.println("WM_W detenido");
-        } catch (Exception e) {
-            System.out.println("WM_W no pudo iniciarse: " + e.getMessage());
-        }
-    }
-
-    private static void cargarConfiguracion() {
-        URL_CENTRAL = System.getenv().getOrDefault("CENTRAL_URL", "http://localhost:8080");
-        CLAVE_API_CENTRAL = variableObligatoria("API_KEY");
-        CLAVE_OPENWEATHER = variableObligatoria("OPENWEATHER_API_KEY");
-        INTERVALO_SEGUNDOS = enteroConfigurado("INTERVALO_SEGUNDOS", 600);
-        TEMPERATURA_MINIMA = decimalConfigurado("TEMPERATURA_MINIMA", 0.0);
-        TEMPERATURA_MAXIMA = decimalConfigurado("TEMPERATURA_MAXIMA", 40.0);
-        CIUDADES_POR_ESTACION = leerCiudades(variableObligatoria("CIUDADES"));
-
-        if (!URL_CENTRAL.startsWith("http://") && !URL_CENTRAL.startsWith("https://")) {
-            throw new IllegalArgumentException("CENTRAL_URL debe comenzar por http:// o https://");
-        }
-        if (INTERVALO_SEGUNDOS < 60) {
-            throw new IllegalArgumentException("INTERVALO_SEGUNDOS debe ser 60 o mayor");
-        }
-        if (TEMPERATURA_MINIMA >= TEMPERATURA_MAXIMA) {
-            throw new IllegalArgumentException("TEMPERATURA_MINIMA debe ser menor que TEMPERATURA_MAXIMA");
-        }
-    }
-
-    private static String variableObligatoria(String nombre) {
-        String valor = System.getenv().getOrDefault(nombre, "").trim();
-        if (valor.isEmpty()) {
-            throw new IllegalArgumentException("Falta configurar la variable " + nombre);
-        }
-        return valor;
-    }
-
-    private static int enteroConfigurado(String nombre, int valorPorDefecto) {
-        String valor = System.getenv().getOrDefault(nombre, "").trim();
-        if (valor.isEmpty()) {
-            return valorPorDefecto;
-        }
-        return Integer.parseInt(valor);
-    }
-
-    private static double decimalConfigurado(String nombre, double valorPorDefecto) {
-        String valor = System.getenv().getOrDefault(nombre, "").trim();
-        if (valor.isEmpty()) {
-            return valorPorDefecto;
-        }
-        return Double.parseDouble(valor);
-    }
-
-    private static Map<String, String> leerCiudades(String configuracion) {
-        Map<String, String> resultado = new LinkedHashMap<>();
-        String[] asignaciones = configuracion.split(";");
-        for (String asignacion : asignaciones) {
-            String[] campos = asignacion.split(":", 2);
-            if (campos.length != 2) {
-                throw new IllegalArgumentException("CIUDADES debe tener formato WS-01:Alicante,ES;WS-02:Elche,ES");
-            }
-
-            String id = campos[0].trim();
-            String ciudad = campos[1].trim();
-            if (!id.matches("[A-Za-z0-9_-]{1,48}") || ciudad.isEmpty()) {
-                throw new IllegalArgumentException("Hay un ID o una ciudad no válida en CIUDADES");
-            }
-            if (resultado.containsKey(id)) {
-                throw new IllegalArgumentException("El ID " + id + " aparece más de una vez en CIUDADES");
-            }
-            resultado.put(id, ciudad);
-        }
-
-        if (resultado.isEmpty()) {
-            throw new IllegalArgumentException("CIUDADES debe contener al menos una estación");
-        }
-        return resultado;
-    }
-
-    private static void actualizarTodasLasCiudades() {
-        Set<String> ciudadesUnicas = new LinkedHashSet<>(CIUDADES_POR_ESTACION.values());
-        for (String ciudad : ciudadesUnicas) {
-            try {
-                Clima clima = consultarOpenWeather(ciudad);
-                for (Map.Entry<String, String> estacion : CIUDADES_POR_ESTACION.entrySet()) {
-                    if (estacion.getValue().equals(ciudad)) {
-                        actualizarEstacion(estacion.getKey(), clima);
-                    }
-                }
-            } catch (Exception e) {
-                System.out.println("No se pudo actualizar el clima de " + ciudad + ": " + e.getMessage());
-            }
-        }
-    }
-
-    private static Clima consultarOpenWeather(String ciudad) throws IOException, InterruptedException {
-        String ciudadCodificada = URLEncoder.encode(ciudad, StandardCharsets.UTF_8);
-        String direccion = "https://api.openweathermap.org/data/2.5/weather?q=" + ciudadCodificada
-                + "&appid=" + URLEncoder.encode(CLAVE_OPENWEATHER, StandardCharsets.UTF_8)
-                + "&units=metric&lang=es";
-        HttpRequest peticion = HttpRequest.newBuilder()
-                .uri(URI.create(direccion))
-                .timeout(Duration.ofSeconds(15))
-                .GET()
-                .build();
-
-        HttpResponse<String> respuesta;
-        try {
-            respuesta = CLIENTE.send(peticion, HttpResponse.BodyHandlers.ofString());
+            long marca = Files.getLastModifiedTime(ficheroCiudades).toMillis();
+            if (marca == ficheroVisto) return;
+            ficheroVisto = marca;
+            Map<String, String> leidas = leerCiudades(String.join(";", Files.readAllLines(ficheroCiudades, StandardCharsets.UTF_8)));
+            ciudades.putAll(leidas);
+            log("fichero " + ficheroCiudades + " leído: " + leidas);
         } catch (IOException e) {
-            throw new IOException("no se pudo conectar con OpenWeather");
+            log("No se pudo leer " + ficheroCiudades + ": " + motivo(e));
         }
-        if (respuesta.statusCode() != 200) {
-            throw new IOException("OpenWeather respondió HTTP " + respuesta.statusCode());
-        }
-
-        String json = respuesta.body();
-        String temperaturaTexto = leerCampo(json, "temp");
-        String condicion = leerCampo(json, "main");
-        String descripcion = leerCampo(json, "description");
-        if (temperaturaTexto == null || condicion == null) {
-            throw new IOException("OpenWeather devolvió una respuesta incompleta");
-        }
-
-        double temperatura = Double.parseDouble(temperaturaTexto);
-        boolean lluvia = esLluvia(condicion);
-        if (descripcion == null) {
-            descripcion = condicion;
-        }
-        return new Clima(ciudad, descripcion, temperatura, lluvia);
     }
 
-    private static boolean esLluvia(String condicion) {
-        String condicionNormalizada = condicion.toLowerCase(Locale.ROOT);
-        if (condicionNormalizada.equals("rain")) {
-            return true;
-        }
-        if (condicionNormalizada.equals("drizzle")) {
-            return true;
-        }
-        if (condicionNormalizada.equals("thunderstorm")) {
-            return true;
-        }
-        return false;
-    }
-
-    private static String leerCampo(String json, String nombre) {
-        String etiqueta = "\"" + Pattern.quote(nombre) + "\"\\s*:\\s*(?:\"([^\"]*)\"|(-?[0-9]+(?:\\.[0-9]+)?|true|false))";
-        Pattern patron = Pattern.compile(etiqueta);
-        Matcher coincidencia = patron.matcher(json);
-        if (!coincidencia.find()) {
-            return null;
-        }
-        if (coincidencia.group(1) != null) {
-            return coincidencia.group(1);
-        }
-        return coincidencia.group(2);
-    }
-
-    private static void actualizarEstacion(String id, Clima clima) throws IOException, InterruptedException {
-        String temperatura = String.format(Locale.US, "%.1f", clima.temperatura);
-        String jsonClima = "{\"ciudad\":\"" + escaparJson(clima.ciudad) + "\",\"temp\":" + temperatura
-                + ",\"lluvia\":" + clima.lluvia + "}";
-        enviarPeticionCentral("PUT", "/api/estaciones/" + id + "/clima", jsonClima);
-
-        String motivo = motivoAlerta(clima);
-        if (motivo == null) {
-            enviarPeticionCentral("DELETE", "/api/estaciones/" + id + "/alerta", "");
+    // Menú de consola: permite cambiar la ciudad de una estación sin reiniciar nada.
+    void menu(String linea) {
+        String l = linea.trim();
+        if (l.isEmpty()) return;
+        if (l.equalsIgnoreCase("ver")) { log("ciudades: " + ciudades + " (resto: " + ciudadDefecto + ")"); return; }
+        if (l.equalsIgnoreCase("ayuda")) { ayuda(); return; }
+        String[] p = l.split("\\s+", 2);
+        if (p.length < 2) { log("Orden no entendida. Escribe 'ayuda'."); return; }
+        if (p[0].equalsIgnoreCase("todas")) {
+            ciudadDefecto = p[1].trim();
+            ciudades.replaceAll((k, v) -> p[1].trim());
+            log("todas las estaciones pasan a " + p[1].trim());
         } else {
-            String jsonAlerta = "{\"motivo\":\"" + escaparJson(motivo) + "\",\"ciudad\":\""
-                    + escaparJson(clima.ciudad) + "\"}";
-            enviarPeticionCentral("PUT", "/api/estaciones/" + id + "/alerta", jsonAlerta);
+            ciudades.put(p[0].toUpperCase(), p[1].trim());
+            log(p[0].toUpperCase() + " pasa a " + p[1].trim());
         }
-
-        System.out.println("Clima enviado a CENTRAL para " + id + " (" + clima.ciudad + "): "
-                + temperatura + " °C, lluvia=" + clima.lluvia);
     }
 
-    private static String motivoAlerta(Clima clima) {
-        if (clima.lluvia) {
-            return "lluvia: " + clima.descripcion;
-        }
-        if (clima.temperatura < TEMPERATURA_MINIMA) {
-            return "temperatura baja: " + String.format(Locale.US, "%.1f", clima.temperatura) + " °C";
-        }
-        if (clima.temperatura > TEMPERATURA_MAXIMA) {
-            return "temperatura alta: " + String.format(Locale.US, "%.1f", clima.temperatura) + " °C";
-        }
+    static void ayuda() {
+        System.out.println("Menú WM_W:  <WS-xx> <ciudad>  cambia la ciudad de una estación (ej.: WS-01 Madrid)\n"
+                + "            todas <ciudad>    pone esa ciudad a todas\n"
+                + "            ver               muestra las ciudades actuales\n"
+                + "            ayuda             esta ayuda");
+    }
+
+    // Devuelve el motivo de la alerta, o null si el clima no es peligroso.
+    String peligro(Clima c) {
+        if (c.temp() < umbralHelada) return PREFIJO_MOTIVO + "temperatura " + c.temp() + " C";
+        if (c.lluvia()) return PREFIJO_MOTIVO + "lluvia";
         return null;
     }
 
-    private static void enviarPeticionCentral(String metodo, String ruta, String cuerpo)
-            throws IOException, InterruptedException {
-        String url = URL_CENTRAL;
-        if (url.endsWith("/")) {
-            url = url.substring(0, url.length() - 1);
-        }
-        HttpRequest.Builder constructor = HttpRequest.newBuilder()
-                .uri(URI.create(url + ruta))
-                .timeout(Duration.ofSeconds(10))
-                .header("X-API-Key", CLAVE_API_CENTRAL)
-                .header("Content-Type", "application/json; charset=utf-8");
-
-        if (metodo.equals("PUT")) {
-            constructor.PUT(HttpRequest.BodyPublishers.ofString(cuerpo, StandardCharsets.UTF_8));
-        } else {
-            constructor.DELETE();
-        }
-
-        HttpResponse<String> respuesta;
-        try {
-            respuesta = CLIENTE.send(constructor.build(), HttpResponse.BodyHandlers.ofString());
-        } catch (IOException e) {
-            throw new IOException("no se pudo conectar con CENTRAL");
-        }
-        if (respuesta.statusCode() != 200) {
-            throw new IOException("CENTRAL respondió HTTP " + respuesta.statusCode() + " en " + ruta);
-        }
+    String ciudadDe(String idEstacion) {
+        return ciudades.getOrDefault(idEstacion, ciudadDefecto);
     }
 
-    private static String escaparJson(String texto) {
-        return texto.replace("\\", "\\\\").replace("\"", "\\\"");
+    // Un ciclo completo. Devuelve cuántas llamadas a la API ha hecho con éxito (para las pruebas).
+    int ciclo() {
+        recargarFichero();
+        int hechas = 0;
+        java.util.List<Map<String, String>> estaciones;
+        try {
+            estaciones = api.estaciones();
+        } catch (IOException e) {
+            log("No se pudo leer la lista de estaciones de CENTRAL: " + motivo(e));
+            return 0;
+        }
+        Map<String, Clima> delCiclo = new HashMap<>();      // una sola consulta de clima por ciudad y ciclo
+        Map<String, String> fallos = new HashMap<>();
+        for (Map<String, String> est : estaciones) {
+            String id = est.get("id");
+            if (id == null) continue;
+            String ciudad = ciudadDe(id);
+            Clima clima = delCiclo.get(ciudad);
+            if (clima == null && !fallos.containsKey(ciudad)) {
+                try {
+                    clima = proveedor.consultar(ciudad);
+                    delCiclo.put(ciudad, clima);
+                } catch (IOException e) {
+                    fallos.put(ciudad, motivo(e));
+                    log("Sin clima para " + ciudad + ": " + motivo(e));
+                }
+            }
+            if (clima == null) continue;                     // sin datos: no se toca nada (no se cancelan alertas a ciegas)
+
+            try {
+                api.clima(id, ciudad, clima);
+                hechas++;
+                String motivo = peligro(clima);
+                boolean alerta = "true".equals(est.get("alerta"));
+                String motivoActual = est.get("alertaMotivo");
+                if (motivo != null && !alerta) {
+                    api.activarAlerta(id, motivo, ciudad);
+                    hechas++;
+                    log(id + " (" + ciudad + "): alerta activada -> " + motivo);
+                } else if (motivo == null && alerta && motivoActual != null && motivoActual.startsWith(PREFIJO_MOTIVO)) {
+                    api.cancelarAlerta(id);
+                    hechas++;
+                    log(id + " (" + ciudad + "): alerta cancelada, el clima vuelve a ser seguro");
+                }
+            } catch (IOException e) {
+                log(id + ": error al hablar con CENTRAL: " + motivo(e));
+            }
+        }
+        return hechas;
+    }
+
+    // Algunos errores de red (por ejemplo ConnectException) no traen mensaje: se muestra al menos su tipo.
+    static String motivo(Exception e) {
+        return e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+    }
+
+    static void log(String texto) {
+        System.out.println("[" + LocalTime.now().format(HORA) + "] WM_W " + texto);
+    }
+
+    static Map<String, String> leerCiudades(String texto) {
+        Map<String, String> mapa = new HashMap<>();
+        if (texto == null) return mapa;
+        for (String par : texto.split(";")) {
+            String[] kv = par.split("=", 2);
+            if (kv.length == 2 && !kv[0].isBlank() && !kv[1].isBlank()) mapa.put(kv[0].trim(), kv[1].trim());
+        }
+        return mapa;
+    }
+
+    public static void main(String[] args) throws Exception {
+        boolean unaVez = false;
+        String url = System.getenv().getOrDefault("CENTRAL_API_URL", "http://localhost:8080");
+        for (String a : args) {
+            if (a.equals("--una-vez")) unaVez = true;
+            else if (a.startsWith("http")) url = a;
+        }
+        String clave = System.getenv().getOrDefault("API_KEY", "");
+        long intervalo = Long.parseLong(System.getenv().getOrDefault("INTERVALO_S", "4"));
+        double umbral = Double.parseDouble(System.getenv().getOrDefault("UMBRAL_HELADA", "0"));
+        String defecto = System.getenv().getOrDefault("CIUDAD_DEFECTO", "Alicante");
+        Map<String, String> ciudades = leerCiudades(System.getenv("CIUDADES"));
+
+        String claveOw = System.getenv("OPENWEATHER_KEY");
+        ProveedorClima proveedor;
+        if (claveOw != null && !claveOw.isBlank()) {
+            proveedor = new ClimaOpenWeather(System.getenv().getOrDefault("OPENWEATHER_URL", "https://api.openweathermap.org"), claveOw);
+        } else {
+            log("AVISO: falta OPENWEATHER_KEY, se usa Open-Meteo (solo para pruebas; el enunciado pide OpenWeather)");
+            proveedor = new ClimaOpenMeteo(
+                    System.getenv().getOrDefault("OPEN_METEO_GEO_URL", "https://geocoding-api.open-meteo.com"),
+                    System.getenv().getOrDefault("OPEN_METEO_URL", "https://api.open-meteo.com"));
+        }
+
+        WM_W w = new WM_W(new ApiCentral(url, clave), proveedor, ciudades, defecto, umbral);
+        w.usarFichero(Path.of(System.getenv().getOrDefault("CIUDADES_FICHERO", "ciudades.txt")));
+        log("iniciado: CENTRAL=" + url + ", cada " + intervalo + " s, helada por debajo de " + umbral + " C"
+                + (clave.isEmpty() ? " (sin API_KEY: solo se podrá leer)" : ""));
+        if (!unaVez) {
+            ayuda();
+            Thread consola = new Thread(() -> {
+                try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
+                    String linea;
+                    while ((linea = in.readLine()) != null) w.menu(linea);
+                } catch (IOException ignored) { }
+            }, "menu");
+            consola.setDaemon(true);
+            consola.start();
+        }
+        do {
+            w.ciclo();
+            if (unaVez) break;
+            Thread.sleep(intervalo * 1000);
+        } while (true);
     }
 }
