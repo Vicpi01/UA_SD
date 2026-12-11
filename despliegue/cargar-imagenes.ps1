@@ -1,9 +1,9 @@
 # EJECUTAR EN CADA PC DE LA UNIVERSIDAD (una sola vez). Carga las imagenes .tar que haya en despliegue\imagenes.
-# PC LAB 2 solo necesita wm-ws.tar; PC LAB 1 solo necesita wm-fo.tar (pero no pasa nada por cargar las dos).
+# PC LAB 2 necesita wm-ws.tar; PC LAB 1 usa wm-fo.tar y wm-w.tar.
 $tars = Get-ChildItem "$PSScriptRoot\imagenes\*.tar" -ErrorAction SilentlyContinue
 if (-not $tars) {
     Write-Host "No hay ningun .tar en $PSScriptRoot\imagenes" -ForegroundColor Red
-    Write-Host "Alternativa con internet: clona el repositorio y ejecuta  docker build -t wm-ws ./WM_WS   y   docker build -t wm-fo ./WM_FO"
+    Write-Host "Alternativa con internet: construye las imagenes wm-ws, wm-fo y wm-w desde sus carpetas."
     exit 1
 }
 foreach ($f in $tars) {
