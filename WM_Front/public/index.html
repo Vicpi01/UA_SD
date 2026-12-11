@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WaterManagement · Estado del riego</title>
+<style>
+  :root {
+    --bg:#0b1a22; --panel:#10252f; --panel2:#143040; --linea:#1f4152; --texto:#dbe9ee; --suave:#8aa6b3;
+    --verde:#2e9e5b; --verde-c:#1d6b3e; --rojo:#d64545; --naranja:#e08a2c; --gris:#5d717b; --azul:#3b9ad9;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--texto); font:14px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif; }
+  header { display:flex; flex-wrap:wrap; align-items:center; gap:12px; padding:14px 22px; border-bottom:1px solid var(--linea); background:var(--panel); }
+  header h1 { margin:0; font-size:18px; font-weight:600; } header h1 span { color:var(--suave); font-weight:400; }
+  .chips { display:flex; flex-wrap:wrap; gap:8px; margin-left:auto; }
+  .chip { padding:4px 10px; border-radius:999px; border:1px solid var(--linea); font-size:12px; background:var(--panel2); } .chip b { margin-right:4px; }
+  .conexion { font-size:12px; color:var(--suave); }
+  .conexion i { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--gris); margin-right:5px; }
+  .conexion.ok i { background:var(--verde); } .conexion.mal i { background:var(--rojo); }
+  main { display:grid; grid-template-columns:1fr 380px; gap:18px; padding:18px 22px; }
+  @media (max-width:1000px) { main { grid-template-columns:1fr; } }
+  h2 { margin:0 0 10px; font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:var(--suave); font-weight:600; }
+  .rejilla { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:12px; }
+  .ws { border-radius:10px; padding:12px 14px; border:2px solid transparent; cursor:pointer; background:var(--gris); color:#fff; min-height:124px; position:relative; transition:transform .1s; }
+  .ws:hover { transform:translateY(-2px); } .ws.sel { border-color:#fff; }
+  .ws .id { font-weight:700; font-size:16px; } .ws .ubi { opacity:.9; font-size:12px; margin-bottom:6px; }
+  .ws .est { font-size:12px; font-weight:700; letter-spacing:.04em; text-transform:uppercase; }
+  .ws .dato { font-size:12px; margin-top:4px; opacity:.95; }
+  .ws.DISPONIBLE { background:var(--verde); } .ws.REGANDO { background:var(--verde); animation:parpadeo 1s infinite; }
+  .ws.FUGA { background:var(--rojo); } .ws.FUERA_DE_SERVICIO { background:var(--naranja); } .ws.DESCONECTADA { background:var(--gris); }
+  .ws .alerta { position:absolute; top:8px; right:10px; font-size:11px; background:rgba(0,0,0,.35); padding:2px 6px; border-radius:6px; }
+  @keyframes parpadeo { 0%,100% { background:var(--verde); } 50% { background:var(--verde-c); } }
+  .caja { background:var(--panel); border:1px solid var(--linea); border-radius:12px; padding:14px 16px; margin-bottom:16px; }
+  .nombre { font-size:20px; font-weight:700; } .sub { color:var(--suave); margin-bottom:10px; }
+  .kv { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px; }
+  .kv div { background:var(--panel2); border-radius:8px; padding:8px 10px; }
+  .kv small { display:block; color:var(--suave); font-size:11px; text-transform:uppercase; letter-spacing:.05em; } .kv b { font-size:15px; }
+  .ok { color:#7fd6a0; } .mal { color:#ff9b9b; } .aviso { color:#f2c27a; }
+  .alertabox { background:#3a2410; border:1px solid #7a4a1c; color:#f2c27a; border-radius:8px; padding:8px 10px; margin-bottom:10px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:var(--suave); font-size:11px; text-transform:uppercase; letter-spacing:.05em; padding:4px 8px; border-bottom:1px solid var(--linea); }
+  td { padding:5px 8px; border-bottom:1px solid var(--linea); }
+  .tabla { overflow:auto; max-height:260px; }
+  .pill { padding:1px 8px; border-radius:999px; font-size:11px; font-weight:600; background:var(--gris); color:#fff; }
+  .pill.LIBRE,.pill.FINALIZADO { background:var(--verde-c); } .pill.OCUPADO,.pill.EN_CURSO { background:var(--azul); }
+  .lista { max-height:240px; overflow:auto; font:12px/1.45 ui-monospace,Consolas,monospace; }
+  .lista div { padding:3px 0; border-bottom:1px solid var(--linea); word-break:break-word; }
+  .lista .n-AVISO,.lista .n-WARN { color:#f2c27a; } .lista .n-ERROR,.lista .n-ERR { color:#ff9b9b; }
+  .vacio { color:var(--suave); }
+  footer { padding:6px 22px 18px; color:var(--suave); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>WaterManagement <span>· Estado del riego</span></h1>
+  <div class="conexion" id="conexion"><i></i><span>Conectando…</span></div>
+  <div class="chips" id="chips"></div>
+</header>
+<main>
+  <section>
+    <h2>Estaciones de riego (WS)</h2>
+    <div class="rejilla" id="rejilla"><span class="vacio">Cargando…</span></div>
+
+    <div class="caja" style="margin-top:16px">
+      <h2>Operarios (FO)</h2>
+      <div class="tabla" id="operarios"><span class="vacio">Cargando…</span></div>
+    </div>
+    <div class="caja">
+      <h2>Riegos en curso</h2>
+      <div class="tabla" id="enCurso"><span class="vacio">Cargando…</span></div>
+    </div>
+    <div class="caja">
+      <h2>Historial de riegos</h2>
+      <div class="tabla" id="historial"><span class="vacio">Cargando…</span></div>
+    </div>
+  </section>
+
+  <aside>
+    <div class="caja" id="detalle"><span class="vacio">Selecciona una estación.</span></div>
+    <div class="caja"><h2>Mensajes de WM_W (clima)</h2><div class="lista" id="msgW"><span class="vacio">Sin mensajes.</span></div></div>
+    <div class="caja"><h2>Errores y avisos</h2><div class="lista" id="errores"><span class="vacio">Sin errores.</span></div></div>
+    <div class="caja"><h2>Auditoría reciente</h2><div class="lista" id="eventos"><span class="vacio">Sin eventos.</span></div></div>
+  </aside>
+</main>
+<footer>Vista pública de solo lectura · se actualiza cada 2 s · <span id="hora"></span></footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const ETIQUETA = { DISPONIBLE:"Disponible", REGANDO:"Regando", FUGA:"Fuga", FUERA_DE_SERVICIO:"Fuera de servicio", DESCONECTADA:"Desconectada" };
+const COLOR = { DISPONIBLE:"var(--verde)", REGANDO:"var(--verde)", FUGA:"var(--rojo)", FUERA_DE_SERVICIO:"var(--naranja)", DESCONECTADA:"var(--gris)" };
+let estaciones = [], seleccion = null;
+
+function esc(t) { return String(t == null ? "" : t).replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c])); }
+async function pedir(ruta) {
+  const r = await fetch(ruta, { cache: "no-store" });
+  if (!r.ok) throw new Error("HTTP " + r.status);
+  return r.json();
+}
+const lista = d => Array.isArray(d) ? d : [];
+const estadoVisual = e => ETIQUETA[e.estado] ? e.estado : "DESCONECTADA";
+
+function chips() {
+  const c = {}; estaciones.forEach(e => { const s = estadoVisual(e); c[s] = (c[s] || 0) + 1; });
+  $("chips").innerHTML = Object.keys(ETIQUETA).map(k => `<span class="chip"><b style="color:${COLOR[k]}">●</b>${c[k] || 0} ${ETIQUETA[k]}</span>`).join("");
+}
+
+function rejilla() {
+  if (!estaciones.length) { $("rejilla").innerHTML = '<span class="vacio">No hay estaciones registradas.</span>'; return; }
+  $("rejilla").innerHTML = estaciones.map(e => {
+    const s = estadoVisual(e);
+    const dato = s === "REGANDO" ? `<div class="dato">${esc(e.caudal)} L/min · ${esc(e.volumen)} L<br>Operario ${esc(e.operario)}</div>`
+      : (e.temp != null ? `<div class="dato">${esc(e.ciudad || "")} ${esc(e.temp)} °C${e.lluvia ? " · lluvia" : ""}</div>` : "");
+    return `<div class="ws ${s}${seleccion === e.id ? " sel" : ""}" data-id="${esc(e.id)}">${e.alerta ? '<span class="alerta">⚠ alerta</span>' : ""}
+      <div class="id">${esc(e.id)}</div><div class="ubi">${esc(e.ubicacion)}</div><div class="est">${ETIQUETA[s]}</div>${dato}</div>`;
+  }).join("");
+  document.querySelectorAll(".ws").forEach(n => n.onclick = () => { seleccion = n.dataset.id; rejilla(); detalle(); });
+}
+
+function detalle() {
+  const e = estaciones.find(x => x.id === seleccion);
+  if (!e) { $("detalle").innerHTML = '<span class="vacio">Selecciona una estación.</span>'; return; }
+  const s = estadoVisual(e);
+  const activacion = s === "DESCONECTADA" ? '<b class="mal">Desconectada</b>' : s === "FUERA_DE_SERVICIO" ? '<b class="aviso">Bloqueada</b>' : '<b class="ok">Activa</b>';
+  const token = e.claveActiva === undefined ? "—" : e.claveActiva ? '<b class="ok">Sesión cifrada activa</b>' : '<b class="aviso">Sin clave</b>';
+  const temp = e.temp == null ? "—" : e.temp + " °C" + (e.lluvia ? " · lluvia" : "");
+  const alerta = e.alerta ? `<div class="alertabox">⚠ Alerta climática: ${esc(e.alertaMotivo || "sin motivo")}${e.bloqueoPorClima ? " · estación bloqueada por clima" : ""}</div>` : "";
+  $("detalle").innerHTML = `<h2>Estación seleccionada</h2>
+    <div class="nombre">${esc(e.id)} · ${esc(e.ubicacion)}</div>
+    <div class="sub">${ETIQUETA[s]}${e.operario && e.operario !== "-" ? " · operario " + esc(e.operario) : ""}</div>
+    ${alerta}
+    <div class="kv">
+      <div><small>Registro</small><b class="ok">Registrada</b></div>
+      <div><small>Activación</small>${activacion}</div>
+      <div><small>Token / clave</small>${token}</div>
+      <div><small>Claves revocadas</small><b>${esc(e.clavesRevocadas || 0)}</b></div>
+      <div><small>Caudal</small><b>${esc(e.caudal)} L/min</b></div>
+      <div><small>Volumen</small><b>${esc(e.volumen)} L</b></div>
+      <div><small>Ciudad</small><b>${esc(e.ciudad || "—")}</b></div>
+      <div><small>Clima</small><b>${esc(temp)}</b></div>
+    </div>`;
+}
+
+function tabla(cols, filas, vacio) {
+  if (!filas.length) return `<span class="vacio">${vacio}</span>`;
+  return `<table><tr>${cols.map(c => `<th>${c[0]}</th>`).join("")}</tr>` +
+    filas.map(f => `<tr>${cols.map(c => `<td>${c[1](f)}</td>`).join("")}</tr>`).join("") + "</table>";
+}
+const pill = t => `<span class="pill ${esc(t)}">${esc(t)}</span>`;
+const enCurso = r => r.estado !== "FINALIZADO" && !r.fin;
+
+function operarios(d) {
+  $("operarios").innerHTML = tabla([["Operario", o => esc(o.id)], ["Estado", o => pill(o.estado)], ["Estación", o => esc(o.estacion)]], lista(d), "Sin operarios conectados.");
+}
+function riegos(d) {
+  d = lista(d);
+  $("enCurso").innerHTML = tabla([["Estación", r => esc(r.estacion)], ["Operario", r => esc(r.operario)], ["Inicio", r => esc(r.inicio)], ["Previsto", r => esc(r.duracion_prevista) + " s"]],
+    d.filter(enCurso), "No hay riegos en curso.");
+  $("historial").innerHTML = tabla([["Estación", r => esc(r.estacion)], ["Operario", r => esc(r.operario)], ["Inicio", r => esc(r.inicio)], ["Duración", r => esc(r.duracion) + " s"], ["Volumen", r => esc(r.volumen) + " L"], ["Estado", r => pill(r.estado)]],
+    d.filter(r => !enCurso(r)).slice(0, 30), "Aún no hay riegos finalizados.");
+}
+
+function lineaEvento(ev) {
+  const o = ev.origen || {};
+  const hora = ev.ts ? new Date(ev.ts).toLocaleTimeString("es-ES") : "";
+  return `${hora} · ${o.tipo || ""} ${o.id && o.id !== "-" ? o.id : ""} · ${ev.accion || ""} · ${ev.detalle || ""}`;
+}
+function eventos(d) {
+  d = lista(d);
+  const pintar = (id, arr, vacio) => $(id).innerHTML = arr.length
+    ? arr.slice(0, 40).map(ev => `<div class="n-${esc(String(ev.nivel || "").toUpperCase())}">${esc(lineaEvento(ev))}</div>`).join("")
+    : `<span class="vacio">${vacio}</span>`;
+  pintar("msgW", d.filter(ev => ev.origen && ev.origen.tipo === "WM_W"), "WM_W aún no ha enviado mensajes.");
+  pintar("errores", d.filter(ev => String(ev.nivel || "").toUpperCase() !== "INFO"), "Sin errores ni avisos.");
+  pintar("eventos", d, "Sin eventos.");
+}
+
+async function refrescar() {
+  try {
+    estaciones = lista(await pedir("/api/estaciones"));
+    $("conexion").className = "conexion ok"; $("conexion").lastChild.textContent = "Conectado a API_Central";
+    if (seleccion && !estaciones.some(e => e.id === seleccion)) seleccion = null;
+    if (!seleccion && estaciones.length) seleccion = estaciones[0].id;
+    chips(); rejilla(); detalle();
+    $("hora").textContent = "Última actualización " + new Date().toLocaleTimeString("es-ES");
+  } catch (err) {
+    $("conexion").className = "conexion mal"; $("conexion").lastChild.textContent = "Sin conexión con API_Central";
+    return;
+  }
+  pedir("/api/operarios").then(operarios).catch(() => {});
+  pedir("/api/riegos").then(riegos).catch(() => {});
+  pedir("/api/eventos").then(eventos).catch(() => {});
+}
+refrescar(); setInterval(refrescar, 2000);
+</script>
+</body>
+</html>
