@@ -22,6 +22,7 @@ if (Test-Path $archivoEntorno) {
 $RED    = "redws"     # red Docker donde viven Monitor y Engine de las estaciones
 $IMG_WS = "wm-ws"
 $IMG_FO = "wm-fo"
+$IMG_W = "wm-w"
 
 # Ubicaciones que se asignan a WS-01, WS-02, ... (sin tildes a proposito)
 $UBICACIONES = @("Parque Central", "Jardines del Rio", "Plaza Norte", "Parque Sur",

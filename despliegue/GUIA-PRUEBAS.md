@@ -3,15 +3,17 @@
 ## 0. Qué se monta y dónde
 
 ```
-   PC LAB 1 (operarios)         RAILWAY (ya desplegado)          PC LAB 2 (estaciones)
-   ─────────────────────        ───────────────────────          ─────────────────────
+   PC LAB 1 (operarios + clima) RAILWAY (ya desplegado)          PC LAB 2 (estaciones)
+   ──────────────────────────── ───────────────────────          ─────────────────────
    WM_FO  FO-01  ──┐            WM_Central + SQLite              Monitor WS-01 + Engine WS-01
    WM_FO  FO-02  ──┼─ Kafka ──► Kafka                  ◄─ Kafka ─ Monitor WS-02 + Engine WS-02
-                   │                 ▲                           Monitor WS-03 + Engine WS-03
-                   └── (solo Kafka)  └──── sockets (solo Monitor) ┘
+   WM_W (clima) ───┘                 ▲                           Monitor WS-03 + Engine WS-03
+         │                          │
+         └── OpenWeather             └── HTTP API
 ```
 
 - Los **FO** solo hablan con Kafka. Los **Monitor** hablan por sockets con CENTRAL; los **Engine** hablan con Kafka y con su Monitor.
+- WM_W consulta OpenWeather y envía el clima a CENTRAL. Sus ciudades se pueden cambiar desde su consola o en `despliegue/ciudades.txt`.
 - En el PC LAB 2, Monitor y Engine de una estación se ven por la red Docker `redws` (el Engine usa el nombre `monN` como host).
 - Un solo PC puede hacer de LAB 1 y LAB 2 a la vez (así ensayas en casa), pero **en la corrección tienen que ser dos equipos distintos**.
 
@@ -28,16 +30,20 @@ WM_Registry se construye y ejecuta desde su propio `WM_Registry/Dockerfile`, sin
 La URL local `https://host.docker.internal:8443` solo sirve si CENTRAL también puede acceder a ese Registry local. Para el montaje de esta guía, con CENTRAL en Railway, Registry también debe estar desplegado en Railway: usa su dominio HTTPS en el `.env` del PC de estaciones y en `REGISTRY_URL` de CENTRAL. Configura el mismo `REGISTRY_SERVICE_TOKEN` en CENTRAL y Registry, `AUTH_CRIPTO=true` en CENTRAL y los tokens `WS01_ENROLL_TOKEN`, `WS02_ENROLL_TOKEN`, etc. tanto en el `.env` de estaciones como en la lista `REGISTRY_ENROLLMENTS` de Registry. Para un certificado público, deja vacías las variables `REGISTRY_TRUSTSTORE_PATH` y `REGISTRY_TRUSTSTORE_PASSWORD`; solo copia el truststore si usas el certificado local autofirmado. Si lo generaste antes de este cambio, vuelve a generarlo para incluir el nombre `host.docker.internal`; el script no sobrescribe certificados existentes.
 
 En el PC de estaciones, el archivo `.env` debe estar en la carpeta raíz del proyecto, al mismo nivel que `despliegue`. La guía y el script leen de ahí los tokens `WS01_ENROLL_TOKEN`, `WS02_ENROLL_TOKEN`, etc. El script pasa a cada Monitor y Engine el token de inscripción correspondiente a su estación. No copies el `.env` a GitHub.
+
+Para WM_W, añade al `.env` `OPENWEATHER_KEY`, `CENTRAL_API_URL` y `WMW_API_KEY`. Esta última debe coincidir con `API_KEY` de CENTRAL. `wm-w.ps1` lee esos valores y arranca el contenedor.
 ## 1. Archivos nuevos (carpeta `UA_SD\despliegue`)
 
 | Archivo | Para qué | Dónde se ejecuta |
 |---|---|---|
 | `config.ps1` | Broker Kafka, host/puerto de CENTRAL, nombres de imagen. **Único sitio donde se cambia un puerto de Railway.** | (lo leen los demás) |
-| `preparar-en-casa.ps1` | Construye `wm-ws` y `wm-fo` y los guarda como `.tar` | Tu PC, en casa |
+| `preparar-en-casa.ps1` | Construye `wm-ws`, `wm-fo` y `wm-w` y los guarda como `.tar` | Tu PC, en casa |
 | `comprobar-red.ps1` | Docker + conexión a CENTRAL y Kafka + imágenes | Cada PC de la uni |
 | `cargar-imagenes.ps1` | `docker load` de los `.tar` | Cada PC de la uni |
 | `estaciones.ps1` | Lanza Monitor + Engine de una o varias estaciones (una ventana cada uno) | PC LAB 2 |
 | `operario.ps1` | Lanza un FO (interactivo o con fichero) | PC LAB 1 |
+| `wm-w.ps1` | Lanza WM_W y monta el fichero de ciudades | PC LAB 1 |
+| `ciudades.txt` | Ciudades de las estaciones | PC LAB 1 |
 | `parar.ps1` | `docker kill` de un módulo (simula un crash) | Donde corra el módulo |
 | `servicios\*.txt` | Ficheros de servicios para los FO | PC LAB 1 |
 | `imagenes\` | Aquí caen los `.tar` (no se suben a GitHub) | — |
@@ -58,6 +64,7 @@ Copia la carpeta dentro de `UA_SD`, haz `commit` y `push`. Es útil para la memo
    ```powershell
    .\comprobar-red.ps1
    .\estaciones.ps1 -Cantidad 3      # WS-01..03: salen 6 ventanas
+   .\wm-w.ps1                       # En otra ventana de PowerShell
    .\operario.ps1 -Id FO-01          # en esta ventana
    .\operario.ps1 -Id FO-02 -NuevaVentana
    ```
@@ -79,7 +86,12 @@ Copia la carpeta dentro de `UA_SD`, haz `commit` y `push`. Es útil para la memo
 ```
 Cada Monitor debe decir `Monitor autenticado y registrado en CENTRAL: WS-0N` y el Engine `Conectado al Monitor`. En el panel de Railway las tres pasan a verde.
 
-**PC LAB 1 – operarios** (una ventana por operario):
+**PC LAB 1 – WM_W y operarios:**
+```powershell
+.\wm-w.ps1
+```
+En la consola de WM_W, escribe `WS-01 Madrid` para cambiar la ciudad de esa estación sin reiniciar.
+En otras ventanas de PowerShell, lanza los operarios:
 ```powershell
 .\operario.ps1 -Id FO-01
 .\operario.ps1 -Id FO-02 -NuevaVentana
@@ -110,6 +122,7 @@ Marca cada una. La última columna es el apartado de la guía de corrección que
 | 16 | FO-01 `WS-02#40`; en Railway **reinicia WM_Central** | El riego continúa en la estación. Estaciones grises mientras CENTRAL está caída y vuelven solas. Un FO que pida riego ve "Imposible conectar con WM_Central: no hay respuesta en 15 s" | Resiliencia CENTRAL |
 | 17 | Tras el reinicio de CENTRAL | Las estaciones registradas aparecen en el panel (grises) hasta que reconectan | Persistencia BD |
 | 18 | En caliente: `.\estaciones.ps1 -Desde 4` y `.\operario.ps1 -Id FO-03 -NuevaVentana` | WS-04 se registra sola y FO-03 funciona sin tocar nada más | Escalabilidad |
+| 19 | En la consola de WM_W escribe `WS-01 Madrid` | Cambia la ciudad de WS-01 y el clima se actualiza sin reiniciar WM_W | WM_W |
 
 Haz capturas de las pruebas 2, 7, 10, 11, 13, 14 y 16: son el material de la memoria.
 
@@ -134,7 +147,7 @@ Haz capturas de las pruebas 2, 7, 10, 11, 13, 14 y 16: son el material de la mem
 
 **Orden sugerido:**
 1. Enseña el panel con las estaciones **grises** (BD) → lanza `estaciones.ps1 -Cantidad 3` → pasan a verde.
-2. Lanza los FO → riego a mano (prueba 2) y con fichero (7).
+2. Lanza WM_W y los FO → riego a mano (prueba 2) y con fichero (7).
 3. Órdenes desde el panel (10) y fuga (11).
 4. Crashes que pida el profesor: FO (13), Monitor (14), Engine (15), CENTRAL (16). Cada una tiene un solo comando.
 5. Si pide una instancia nueva: prueba 18.

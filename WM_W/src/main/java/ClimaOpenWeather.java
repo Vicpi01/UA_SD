@@ -9,9 +9,7 @@ import java.time.Duration;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/*
-Clima desde OpenWeather (necesita clave en OPENWEATHER_KEY). Se usa solo si esa variable está definida.
-*/
+// Consulta OpenWeather.
 final class ClimaOpenWeather implements ProveedorClima {
     private static final Pattern TEMPERATURA = Pattern.compile("\"temp\"\\s*:\\s*(-?[0-9.]+)");
     private static final Pattern LLUVIA = Pattern.compile("\"main\"\\s*:\\s*\"(Rain|Drizzle|Thunderstorm)\"|\"rain\"\\s*:\\s*\\{");
