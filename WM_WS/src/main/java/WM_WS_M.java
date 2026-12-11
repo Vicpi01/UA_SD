@@ -28,6 +28,7 @@ public class WM_WS_M {
     // Con WS_INICIO_MANUAL=true el Monitor no se registra al arrancar: espera a que se elija la opción 1.
     private volatile boolean reautenticarSolicitado;
     private volatile boolean conectado;
+    private volatile boolean revocadaPorCentral;   // CENTRAL ha revocado la clave: hay que pedir la reautenticación desde el menú
     private final boolean inicioManual = "true".equalsIgnoreCase(System.getenv().getOrDefault("WS_INICIO_MANUAL", "false"));
 
     WM_WS_M(String id, String ubicacion, int puertoMonitor, String hostCentral, int puertoCentral) {
@@ -55,6 +56,7 @@ public class WM_WS_M {
 
         if (claveSesion != null) {
             if (respuesta.startsWith("REVOKED#")) {
+                revocadaPorCentral = true;
                 throw new IOException("CENTRAL ha revocado la clave de sesión");
             }
             try {
@@ -130,6 +132,7 @@ public class WM_WS_M {
 
             averiaAvisada = false;
             conectado = true;
+            revocadaPorCentral = false;
             System.out.println("Monitor autenticado y registrado en CENTRAL: " + id);
             return true;
         } catch (IOException e) {
@@ -189,7 +192,9 @@ public class WM_WS_M {
         } catch (IOException e) {
             System.out.println("Conexión con CENTRAL perdida: " + e.getMessage());
             cerrarCentral();
-            reconectar(inicioManual);
+            // Tras una revocación la estación no vuelve sola: hay que registrarse de nuevo desde el menú (opción 1).
+            // Ante un corte de red o un reinicio de CENTRAL sí reconecta automáticamente.
+            reconectar(inicioManual || revocadaPorCentral);
         }
     }
 
