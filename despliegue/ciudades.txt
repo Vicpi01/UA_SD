@@ -1,0 +1,3 @@
+WS-01:Alicante,ES
+WS-02:Elche,ES
+WS-03:San Vicente del Raspeig,ES

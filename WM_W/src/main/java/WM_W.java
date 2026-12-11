@@ -5,6 +5,8 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -14,10 +16,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/*
-WM_W consulta OpenWeather y comunica el tiempo a CENTRAL usando su API REST.
-La variable CIUDADES relaciona cada estación con la ciudad que debe consultar.
-*/
 public class WM_W {
     private static final HttpClient CLIENTE = HttpClient.newHttpClient();
     private static String URL_CENTRAL;
@@ -26,6 +24,7 @@ public class WM_W {
     private static int INTERVALO_SEGUNDOS;
     private static double TEMPERATURA_MINIMA;
     private static double TEMPERATURA_MAXIMA;
+    private static String ARCHIVO_CIUDADES;
     private static Map<String, String> CIUDADES_POR_ESTACION;
 
     static class Clima {
@@ -47,8 +46,14 @@ public class WM_W {
             cargarConfiguracion();
             System.out.println("WM_W iniciado para " + CIUDADES_POR_ESTACION.size() + " estaciones");
             while (true) {
+                long inicio = System.currentTimeMillis();
+                actualizarConfiguracionCiudades();
                 actualizarTodasLasCiudades();
-                Thread.sleep(INTERVALO_SEGUNDOS * 1000L);
+                long transcurrido = System.currentTimeMillis() - inicio;
+                long espera = INTERVALO_SEGUNDOS * 1000L - transcurrido;
+                if (espera > 0) {
+                    Thread.sleep(espera);
+                }
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -62,16 +67,17 @@ public class WM_W {
         URL_CENTRAL = System.getenv().getOrDefault("CENTRAL_URL", "http://localhost:8080");
         CLAVE_API_CENTRAL = variableObligatoria("API_KEY");
         CLAVE_OPENWEATHER = variableObligatoria("OPENWEATHER_API_KEY");
-        INTERVALO_SEGUNDOS = enteroConfigurado("INTERVALO_SEGUNDOS", 600);
+        INTERVALO_SEGUNDOS = enteroConfigurado("INTERVALO_SEGUNDOS", 4);
         TEMPERATURA_MINIMA = decimalConfigurado("TEMPERATURA_MINIMA", 0.0);
         TEMPERATURA_MAXIMA = decimalConfigurado("TEMPERATURA_MAXIMA", 40.0);
-        CIUDADES_POR_ESTACION = leerCiudades(variableObligatoria("CIUDADES"));
+        ARCHIVO_CIUDADES = System.getenv().getOrDefault("CIUDADES_FILE", "/config/ciudades.txt");
+        CIUDADES_POR_ESTACION = cargarCiudadesArchivo();
 
         if (!URL_CENTRAL.startsWith("http://") && !URL_CENTRAL.startsWith("https://")) {
             throw new IllegalArgumentException("CENTRAL_URL debe comenzar por http:// o https://");
         }
-        if (INTERVALO_SEGUNDOS < 60) {
-            throw new IllegalArgumentException("INTERVALO_SEGUNDOS debe ser 60 o mayor");
+        if (INTERVALO_SEGUNDOS < 4) {
+            throw new IllegalArgumentException("INTERVALO_SEGUNDOS debe ser 4 o mayor");
         }
         if (TEMPERATURA_MINIMA >= TEMPERATURA_MAXIMA) {
             throw new IllegalArgumentException("TEMPERATURA_MINIMA debe ser menor que TEMPERATURA_MAXIMA");
@@ -104,28 +110,53 @@ public class WM_W {
 
     private static Map<String, String> leerCiudades(String configuracion) {
         Map<String, String> resultado = new LinkedHashMap<>();
-        String[] asignaciones = configuracion.split(";");
+        String configuracionNormalizada = configuracion.replace("\r", "").replace("\n", ";");
+        String[] asignaciones = configuracionNormalizada.split(";");
         for (String asignacion : asignaciones) {
+            if (asignacion.trim().isEmpty()) {
+                continue;
+            }
             String[] campos = asignacion.split(":", 2);
             if (campos.length != 2) {
-                throw new IllegalArgumentException("CIUDADES debe tener formato WS-01:Alicante,ES;WS-02:Elche,ES");
+                throw new IllegalArgumentException("Usa el formato WS-01:Alicante,ES, una estación por línea");
             }
 
             String id = campos[0].trim();
             String ciudad = campos[1].trim();
             if (!id.matches("[A-Za-z0-9_-]{1,48}") || ciudad.isEmpty()) {
-                throw new IllegalArgumentException("Hay un ID o una ciudad no válida en CIUDADES");
+                throw new IllegalArgumentException("Hay un ID o una ciudad no válida en el archivo");
             }
             if (resultado.containsKey(id)) {
-                throw new IllegalArgumentException("El ID " + id + " aparece más de una vez en CIUDADES");
+                throw new IllegalArgumentException("El ID " + id + " aparece más de una vez en el archivo");
             }
             resultado.put(id, ciudad);
         }
 
         if (resultado.isEmpty()) {
-            throw new IllegalArgumentException("CIUDADES debe contener al menos una estación");
+            throw new IllegalArgumentException("El archivo debe tener al menos una estación");
         }
         return resultado;
+    }
+
+    private static Map<String, String> cargarCiudadesArchivo() {
+        try {
+            String configuracion = Files.readString(Path.of(ARCHIVO_CIUDADES), StandardCharsets.UTF_8);
+            return leerCiudades(configuracion);
+        } catch (IOException e) {
+            throw new IllegalArgumentException("No se pudo leer el archivo de ciudades: " + ARCHIVO_CIUDADES);
+        }
+    }
+
+    private static void actualizarConfiguracionCiudades() {
+        try {
+            Map<String, String> ciudadesNuevas = cargarCiudadesArchivo();
+            if (!ciudadesNuevas.equals(CIUDADES_POR_ESTACION)) {
+                CIUDADES_POR_ESTACION = ciudadesNuevas;
+                System.out.println("Se actualizó el archivo de ciudades");
+            }
+        } catch (Exception e) {
+            System.out.println("No se pudo leer el archivo de ciudades: " + e.getMessage());
+        }
     }
 
     private static void actualizarTodasLasCiudades() {
